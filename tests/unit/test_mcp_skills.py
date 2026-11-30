@@ -15,8 +15,10 @@ def _write_skill(skill_dir, name="demo-skill"):
         f"---\nname: {name}\ndescription: A demo skill\nlicense: MIT\n---\n\n# Demo\n",
         encoding="utf-8",
     )
-    (skill_dir / "references" / "guide.md").write_text("# Guide\r\n", newline="")
-    (skill_dir / "references" / "deep" / "notes 1.md").write_text("Café 🤗\n")
+    (skill_dir / "references" / "guide.md").write_bytes(b"# Guide\r\n")
+    (skill_dir / "references" / "deep" / "notes 1.md").write_bytes(
+        "Café 🤗\n".encode("utf-8")
+    )
     (skill_dir / ".DS_Store").write_bytes(b"\x00")
 
 
