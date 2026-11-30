@@ -334,37 +334,74 @@ def _is_trackio_installed_from_source() -> bool:
         return True
 
 
+_SOURCE_TREE_IGNORE_PATTERNS = [
+    "README.md",
+    "frontend/node_modules/**",
+    "frontend/src/**",
+    "frontend/.gitignore",
+    "frontend/package.json",
+    "frontend/package-lock.json",
+    "frontend/vite.config.js",
+    "frontend/svelte.config.js",
+    "**/__pycache__/**",
+    "*.pyc",
+]
+_SKILL_IGNORE_PATTERNS = [".DS_Store", "**/.DS_Store", "**/__pycache__/**"]
+_SPACE_SKILL_DIR = "trackio/_skill"
+
+
+def _folder_additions(
+    folder: Path, path_in_repo: str, ignore_patterns: list[str]
+) -> list[huggingface_hub.CommitOperationAdd]:
+    relpaths = sorted(
+        path.relative_to(folder).as_posix()
+        for path in folder.glob("**/*")
+        if path.is_file()
+    )
+    return [
+        huggingface_hub.CommitOperationAdd(
+            path_in_repo=f"{path_in_repo}/{relpath}",
+            path_or_fileobj=folder / relpath,
+        )
+        for relpath in huggingface_hub.utils.filter_repo_objects(
+            relpaths, ignore_patterns=ignore_patterns
+        )
+    ]
+
+
 def _upload_source_tree(
     hf_api: huggingface_hub.HfApi, space_id: str, parent_commit: str | None = None
 ) -> huggingface_hub.CommitInfo:
-    commit = hf_api.upload_folder(
-        repo_id=space_id,
-        repo_type="space",
-        folder_path=files("trackio"),
-        path_in_repo="trackio",
-        parent_commit=parent_commit,
-        ignore_patterns=[
-            "README.md",
-            "frontend/node_modules/**",
-            "frontend/src/**",
-            "frontend/.gitignore",
-            "frontend/package.json",
-            "frontend/package-lock.json",
-            "frontend/vite.config.js",
-            "frontend/svelte.config.js",
-            "**/__pycache__/**",
-            "*.pyc",
-        ],
+    """Upload the local trackio package (and its skill) to the Space in one commit.
+
+    A single commit keeps `trackio bump` able to roll back: it rolls back from
+    the commit this returns, which must be the Space's head.
+    """
+    operations: list[
+        huggingface_hub.CommitOperationAdd | huggingface_hub.CommitOperationDelete
+    ] = _folder_additions(
+        Path(files("trackio")).resolve(), "trackio", _SOURCE_TREE_IGNORE_PATTERNS
     )
     if find_skill_dir() == SOURCE_SKILL_DIR:
-        commit = hf_api.upload_folder(
-            repo_id=space_id,
-            repo_type="space",
-            folder_path=SOURCE_SKILL_DIR,
-            path_in_repo="trackio/_skill",
-            parent_commit=commit.oid,
+        skill = _folder_additions(
+            SOURCE_SKILL_DIR, _SPACE_SKILL_DIR, _SKILL_IGNORE_PATTERNS
         )
-    return commit
+        uploaded = {op.path_in_repo for op in skill}
+        operations += skill
+        operations += [
+            huggingface_hub.CommitOperationDelete(path)
+            for path in hf_api.list_repo_files(
+                space_id, repo_type="space", revision=parent_commit
+            )
+            if path.startswith(_SPACE_SKILL_DIR + "/") and path not in uploaded
+        ]
+    return hf_api.create_commit(
+        repo_id=space_id,
+        repo_type="space",
+        operations=operations,
+        commit_message="Upload Trackio source",
+        parent_commit=parent_commit,
+    )
 
 
 def deploy_as_space(

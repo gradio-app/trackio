@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import mimetypes
 import re
@@ -116,6 +117,9 @@ def _parse_frontmatter(skill_md: Path) -> dict[str, Any]:
         raise ValueError(f"{skill_md} has invalid YAML frontmatter: {e}") from e
     if not isinstance(frontmatter, dict):
         raise ValueError(f"{skill_md} frontmatter must be a mapping")
+    # skills/list returns the frontmatter as JSON, so turn YAML-only values
+    # (dates, sets, non-string keys) into JSON ones now
+    frontmatter = json.loads(json.dumps(frontmatter, default=str))
     name = frontmatter.get("name")
     description = frontmatter.get("description")
     if not isinstance(name, str) or not _SKILL_NAME_RE.fullmatch(name) or "--" in name:
@@ -178,6 +182,13 @@ def load_bundled_skills() -> list[Skill]:
 
 
 def advertise_extensions_on_initialize(server: Any, extensions: Sequence[Any]) -> None:
+    """Also advertise extensions on 2025-11-25 `initialize`, as huggingface.co/mcp does.
+
+    The SDK only puts `capabilities.extensions` on 2026-07-28 `server/discover`
+    results, but skills-aware clients on 2025-11-25 look for it on `initialize`.
+    The 2025-11-25 schema allows extra fields on ServerCapabilities, so clients
+    that don't know the field accept it.
+    """
     advertised = {ext.identifier: ext.settings() for ext in extensions}
     if not advertised:
         return

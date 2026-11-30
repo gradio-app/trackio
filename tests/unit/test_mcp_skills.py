@@ -1,8 +1,10 @@
 import asyncio
 import hashlib
+import json
 from types import SimpleNamespace
 from typing import Literal
 
+import huggingface_hub
 import pytest
 
 import trackio
@@ -96,6 +98,34 @@ def test_malformed_skill_is_not_served(tmp_path, monkeypatch):
     assert mcp_skills.load_bundled_skills() == []
 
 
+def test_yaml_only_frontmatter_values_are_listed_as_json(tmp_path):
+    (tmp_path / "SKILL.md").write_text(
+        "---\nname: demo-skill\ndescription: A demo skill\n"
+        "metadata:\n  updated: 2025-06-01\n  1: one\n---\n",
+        encoding="utf-8",
+    )
+
+    entry = mcp_skills.load_skill(tmp_path).entry()
+
+    assert entry["frontmatter"]["metadata"] == {"updated": "2025-06-01", "1": "one"}
+    json.dumps(entry)
+
+
+def test_skills_failure_falls_back_to_tools_only(monkeypatch):
+    pytest.importorskip("mcp.server.extension")
+    from trackio import mcp_setup
+
+    def broken(skills):
+        raise RuntimeError("extension API changed")
+
+    monkeypatch.setattr(mcp_skills, "create_skills_extension", broken)
+
+    server, http_kwargs, _ = mcp_setup._create_mcp_server()
+
+    assert server.instructions == mcp_setup.MCP_INSTRUCTIONS
+    assert http_kwargs == {"streamable_http_path": "/"}
+
+
 def test_bundled_skill_is_valid():
     skills = mcp_skills.load_bundled_skills()
 
@@ -104,36 +134,63 @@ def test_bundled_skill_is_valid():
     assert {"SKILL.md", "logging_metrics.md", "retrieving_metrics.md"} <= names
 
 
-def _fake_upload_api():
-    calls = []
+class _FakeSpaceApi:
+    def __init__(self, repo_files=()):
+        self.repo_files = list(repo_files)
+        self.commits = []
+        self.listed_revisions = []
 
-    def upload_folder(**kwargs):
-        calls.append(kwargs)
-        return SimpleNamespace(oid=f"commit-{len(calls)}")
+    def list_repo_files(self, repo_id, repo_type=None, revision=None):
+        self.listed_revisions.append(revision)
+        return self.repo_files
 
-    return SimpleNamespace(upload_folder=upload_folder), calls
+    def create_commit(self, **kwargs):
+        self.commits.append(kwargs)
+        return SimpleNamespace(oid=f"commit-{len(self.commits)}")
 
 
-def test_source_tree_upload_includes_skill(monkeypatch):
+def _paths(commit, kind):
+    return {op.path_in_repo for op in commit["operations"] if isinstance(op, kind)}
+
+
+def test_source_tree_upload_includes_skill_in_one_commit(monkeypatch):
     monkeypatch.setattr(deploy, "find_skill_dir", lambda: deploy.SOURCE_SKILL_DIR)
-    api, calls = _fake_upload_api()
+    api = _FakeSpaceApi(
+        [
+            "app.py",
+            "trackio/__init__.py",
+            "trackio/_skill/SKILL.md",
+            "trackio/_skill/removed_reference.md",
+        ]
+    )
 
     commit = deploy._upload_source_tree(api, "user/space", parent_commit="base")
 
-    assert [c["path_in_repo"] for c in calls] == ["trackio", "trackio/_skill"]
-    assert calls[0]["parent_commit"] == "base"
-    assert calls[1]["folder_path"] == deploy.SOURCE_SKILL_DIR
-    assert calls[1]["parent_commit"] == "commit-1"
-    assert commit.oid == "commit-2"
+    (only,) = api.commits
+    assert commit.oid == "commit-1"
+    assert only["parent_commit"] == "base"
+    assert api.listed_revisions == ["base"]
+    added = _paths(only, huggingface_hub.CommitOperationAdd)
+    assert {"trackio/__init__.py", "trackio/_skill/SKILL.md"} <= added
+    assert not any("__pycache__" in path for path in added)
+    assert _paths(only, huggingface_hub.CommitOperationDelete) == {
+        "trackio/_skill/removed_reference.md"
+    }
 
 
 def test_source_tree_upload_skips_skill_when_packaged(monkeypatch):
     monkeypatch.setattr(deploy, "find_skill_dir", lambda: mcp_skills.PACKAGED_SKILL_DIR)
-    api, calls = _fake_upload_api()
+    api = _FakeSpaceApi()
 
     deploy._upload_source_tree(api, "user/space")
 
-    assert [c["path_in_repo"] for c in calls] == ["trackio"]
+    (only,) = api.commits
+    assert api.listed_revisions == []
+    assert not any(
+        path.startswith("trackio/_skill/")
+        for path in _paths(only, huggingface_hub.CommitOperationAdd)
+    )
+    assert _paths(only, huggingface_hub.CommitOperationDelete) == set()
 
 
 @pytest.mark.parametrize("handshake", ["initialize", "discover"])

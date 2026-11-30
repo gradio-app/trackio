@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import secrets
 from contextlib import asynccontextmanager, contextmanager
@@ -9,6 +10,8 @@ from starlette.routing import Mount
 
 from trackio import utils
 from trackio.sqlite_storage import SQLiteStorage
+
+logger = logging.getLogger(__name__)
 
 
 def _assert_mcp_mutation_access(
@@ -61,6 +64,19 @@ def _create_mcp_server() -> tuple[Any, dict[str, Any], type[Exception]]:
 
         server = FastMCP("Trackio", streamable_http_path="/", **server_kwargs)
         return server, {}, ToolError
+    try:
+        server = _create_server_with_skills(MCPServer, server_kwargs)
+    except Exception as e:
+        logger.warning(
+            "Not serving the Trackio skill over MCP; serving tools only: %s", e
+        )
+        server = MCPServer("Trackio", **server_kwargs)
+    return server, {"streamable_http_path": "/"}, ToolError
+
+
+def _create_server_with_skills(
+    server_class: type[Any], server_kwargs: dict[str, Any]
+) -> Any:
     from trackio.mcp_skills import (  # noqa: PLC0415
         advertise_extensions_on_initialize,
         create_skills_extension,
@@ -68,11 +84,14 @@ def _create_mcp_server() -> tuple[Any, dict[str, Any], type[Exception]]:
     )
 
     skills = load_bundled_skills()
-    server_kwargs["instructions"] = _instructions_with_skills(skills)
     extensions = [create_skills_extension(skills)] if skills else []
-    server = MCPServer("Trackio", extensions=extensions, **server_kwargs)
+    server = server_class(
+        "Trackio",
+        extensions=extensions,
+        **{**server_kwargs, "instructions": _instructions_with_skills(skills)},
+    )
     advertise_extensions_on_initialize(server, extensions)
-    return server, {"streamable_http_path": "/"}, ToolError
+    return server
 
 
 def create_mcp_integration() -> tuple[list[Any], Any]:
