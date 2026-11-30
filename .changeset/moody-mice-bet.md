@@ -2,4 +2,4 @@
 "trackio": minor
 ---
 
-feat:Check two more papers (Adam, LM memorization capacity) with Lean against Trackio reruns
+feat:Check three more papers (Adam, LM memorization capacity, ResNet) with Lean against Trackio reruns
