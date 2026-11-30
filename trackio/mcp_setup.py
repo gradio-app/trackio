@@ -34,9 +34,22 @@ def _assert_mcp_mutation_access(
         )
 
 
+MCP_INSTRUCTIONS = "Inspect and manage Trackio experiment data."
+
+
+def _instructions_with_skills(skills: list[Any]) -> str:
+    if not skills:
+        return MCP_INSTRUCTIONS
+    skill_uris = ", ".join(skill.uri for skill in skills)
+    return (
+        f"{MCP_INSTRUCTIONS} Before logging, alerting on, or analyzing Trackio "
+        f"data, read the Trackio skill at {skill_uris}."
+    )
+
+
 def _create_mcp_server() -> tuple[Any, dict[str, Any], type[Exception]]:
     server_kwargs: dict[str, Any] = {
-        "instructions": "Inspect and manage Trackio experiment data.",
+        "instructions": MCP_INSTRUCTIONS,
         "log_level": "WARNING",
     }
     try:
@@ -48,7 +61,17 @@ def _create_mcp_server() -> tuple[Any, dict[str, Any], type[Exception]]:
 
         server = FastMCP("Trackio", streamable_http_path="/", **server_kwargs)
         return server, {}, ToolError
-    server = MCPServer("Trackio", **server_kwargs)
+    from trackio.mcp_skills import (  # noqa: PLC0415
+        advertise_extensions_on_initialize,
+        create_skills_extension,
+        load_bundled_skills,
+    )
+
+    skills = load_bundled_skills()
+    server_kwargs["instructions"] = _instructions_with_skills(skills)
+    extensions = [create_skills_extension(skills)] if skills else []
+    server = MCPServer("Trackio", extensions=extensions, **server_kwargs)
+    advertise_extensions_on_initialize(server, extensions)
     return server, {"streamable_http_path": "/"}, ToolError
 
 

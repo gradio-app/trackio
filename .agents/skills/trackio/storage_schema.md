@@ -5,19 +5,22 @@ Use this reference when you need to inspect Trackio data directly instead of goi
 ## Where Data Is Stored
 
 - Local project databases live in `TRACKIO_DIR`, which defaults to `~/.cache/huggingface/trackio`.
-- Each project is stored in its own SQLite file: `{project}.db`.
-- Media files live under `TRACKIO_DIR/media/`.
+- Each project is stored in its own SQLite file, `{project}.db`, named after the project with every character other than `[A-Za-z0-9_-]` removed.
+- Media files live under `TRACKIO_DIR/media/`, artifact blobs under `TRACKIO_DIR/artifacts/`.
 - Parquet files are derived exports written from SQLite for syncing and static Spaces.
 
 ## SQLite Tables
 
-Trackio defines its live schema in `trackio/sqlite_storage.py` inside `SQLiteStorage.init_db()`.
+Trackio defines its live schema in `trackio/sqlite_storage.py` inside `SQLiteStorage.init_db()`. The database's schema version is in `PRAGMA user_version`.
+
+**`run_id` vs `run_name`**: every run-scoped table carries both. `run_id` identifies a run; `run_name` is its display name. Two runs can share a name (re-using a name without `resume`), and the CLI's `--run <name>` resolves to the most recently created one, so group by `run_id` when names may repeat.
 
 ### `metrics`
 
 - `id`: integer primary key
-- `timestamp`: ISO timestamp
-- `run_name`: run identifier
+- `run_id`: run identifier
+- `timestamp`: ISO timestamp (UTC)
+- `run_name`: run display name
 - `step`: integer step
 - `metrics`: JSON text payload
 - `log_id`: optional deduplication key
@@ -25,35 +28,38 @@ Trackio defines its live schema in `trackio/sqlite_storage.py` inside `SQLiteSto
 
 Indexes:
 
-- `(run_name, step)`
-- `(run_name, timestamp)`
+- `(run_id, step)`
+- `(run_id, timestamp)`
+- `(run_id, run_name, timestamp)`
 - unique partial index on `log_id`
 - partial index on `space_id`
 
 ### `configs`
 
 - `id`: integer primary key
-- `run_name`: run identifier
-- `config`: JSON text payload
+- `run_id`: run identifier
+- `run_name`: run display name
+- `config`: JSON text payload, including Trackio's reserved `_`-prefixed keys (`_Command`, `_Code`, `_Environment`, `_Job`, `_Username`, `_Created`, `_Group`)
 - `created_at`: ISO timestamp
 
 Constraints:
 
-- unique `run_name`
+- unique `run_id`
 - index on `run_name`
 
 ### `system_metrics`
 
 - `id`: integer primary key
-- `timestamp`: ISO timestamp
-- `run_name`: run identifier
+- `run_id`: run identifier
+- `timestamp`: ISO timestamp (UTC)
+- `run_name`: run display name
 - `metrics`: JSON text payload
 - `log_id`: optional deduplication key
 - `space_id`: optional pending-sync marker
 
 Indexes:
 
-- `(run_name, timestamp)`
+- `(run_id, timestamp)`
 - unique partial index on `log_id`
 - partial index on `space_id`
 
@@ -66,26 +72,30 @@ Indexes:
 
 - `id`
 - `space_id`
+- `run_id`
 - `run_name`
 - `step`
 - `file_path`
 - `relative_path`
 - `created_at`
+- `kind`
+- `digest`
 
 ### `alerts`
 
 - `id`
+- `run_id`
 - `timestamp`
 - `run_name`
 - `title`
 - `text`
-- `level`
+- `level` (`info`, `warn`, `error`)
 - `step`
 - `alert_id`
 
 Indexes:
 
-- `run_name`
+- `run_id`
 - `timestamp`
 - unique partial index on `alert_id`
 
@@ -126,6 +136,16 @@ Prefer the dedicated commands (`trackio get trace-summary`, `trackio list
 traces`) over hand-written SQL where they cover the question — see
 [traces.md](traces.md).
 
+### Artifact tables
+
+- `artifacts`: `id`, `name` (unique), `type`, `description`, `created_at`
+- `artifact_versions`: `id`, `artifact_id`, `version` (0, 1, ...), `manifest_digest`, `manifest` (JSON file list), `metadata`, `size_bytes`, `producer_run_id`, `producer_run_name`, `created_at`
+- `artifact_aliases`: `artifact_id`, `alias`, `artifact_version_id`
+- `run_artifact_links`: `run_id`, `run_name`, `run_project`, `artifact_version_id`, `direction` (`input`/`output`), `created_at`
+- `external_run_artifact_links`: links from a run to an artifact version that lives in another project (`source_project`, `source_artifact`, `source_version`, `direction`, ...)
+
+Prefer `trackio list artifacts` / `trackio get artifact` for common lookups.
+
 ## Parquet Layout
 
 Trackio flattens JSON blobs when exporting parquet:
@@ -133,12 +153,16 @@ Trackio flattens JSON blobs when exporting parquet:
 - `{project}.parquet` comes from `metrics`
 - `{project}_system.parquet` comes from `system_metrics`
 - `{project}_configs.parquet` comes from `configs`
+- `{project}_traces.parquet` comes from `traces`
+- `{project}_{table}.parquet` for each artifact table
 
 Static export layout:
 
 - `metrics.parquet`
 - `aux/system_metrics.parquet`
 - `aux/configs.parquet`
+- `aux/traces.parquet`
+- `aux/{artifact table}.parquet`
 - `runs.json`
 - `settings.json`
 
@@ -160,7 +184,7 @@ Remote query works too:
 trackio query project --project my-project --sql "SELECT COUNT(*) AS num_alerts FROM alerts" --space username/my-space --json
 ```
 
-`trackio query` accepts read-only `SELECT`, `WITH`, and safe schema `PRAGMA` queries.
+`trackio query` accepts read-only `SELECT`, `WITH`, and safe schema `PRAGMA` queries. A query that returns more than 10,000 rows fails; add a `LIMIT` or aggregate.
 
 ## Common Query Patterns
 
@@ -173,13 +197,19 @@ trackio query project --project my-project --sql "SELECT timestamp, run_name, le
 Latest step per run:
 
 ```bash
-trackio query project --project my-project --sql "SELECT run_name, MAX(step) AS last_step FROM metrics GROUP BY run_name ORDER BY last_step DESC"
+trackio query project --project my-project --sql "SELECT run_id, run_name, MAX(step) AS last_step FROM metrics GROUP BY run_id ORDER BY last_step DESC"
 ```
 
 Recent configs:
 
 ```bash
 trackio query project --project my-project --sql "SELECT run_name, created_at, config FROM configs ORDER BY created_at DESC"
+```
+
+Compare a hyperparameter across runs:
+
+```bash
+trackio query project --project my-project --sql "SELECT run_name, json_extract(config,'\$.lr') AS lr, json_extract(config,'\$._Command') AS command FROM configs"
 ```
 
 Schema inspection:

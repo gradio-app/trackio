@@ -28,6 +28,7 @@ from trackio.bucket_storage import (
 )
 from trackio.cas import PARTIAL_BLOB_GLOB
 from trackio.frontend_config import resolve_frontend_dir
+from trackio.mcp_skills import SOURCE_SKILL_DIR, find_skill_dir
 from trackio.pending_uploads import replay_pending_uploads
 from trackio.remote_client import RemoteClient, handle_file
 from trackio.sqlite_storage import SQLiteStorage
@@ -336,7 +337,7 @@ def _is_trackio_installed_from_source() -> bool:
 def _upload_source_tree(
     hf_api: huggingface_hub.HfApi, space_id: str, parent_commit: str | None = None
 ) -> huggingface_hub.CommitInfo:
-    return hf_api.upload_folder(
+    commit = hf_api.upload_folder(
         repo_id=space_id,
         repo_type="space",
         folder_path=files("trackio"),
@@ -355,6 +356,15 @@ def _upload_source_tree(
             "*.pyc",
         ],
     )
+    if find_skill_dir() == SOURCE_SKILL_DIR:
+        commit = hf_api.upload_folder(
+            repo_id=space_id,
+            repo_type="space",
+            folder_path=SOURCE_SKILL_DIR,
+            path_in_repo="trackio/_skill",
+            parent_commit=commit.oid,
+        )
+    return commit
 
 
 def deploy_as_space(

@@ -1,0 +1,213 @@
+import asyncio
+import hashlib
+from types import SimpleNamespace
+from typing import Literal
+
+import pytest
+
+import trackio
+from trackio import deploy, mcp_skills
+
+
+def _write_skill(skill_dir, name="demo-skill"):
+    (skill_dir / "references" / "deep").mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: A demo skill\nlicense: MIT\n---\n\n# Demo\n",
+        encoding="utf-8",
+    )
+    (skill_dir / "references" / "guide.md").write_text("# Guide\r\n", newline="")
+    (skill_dir / "references" / "deep" / "notes 1.md").write_text("Café 🤗\n")
+    (skill_dir / ".DS_Store").write_bytes(b"\x00")
+
+
+def test_load_skill_builds_complete_manifest(tmp_path):
+    _write_skill(tmp_path)
+
+    skill = mcp_skills.load_skill(tmp_path)
+    entry = skill.entry()
+
+    assert entry["uri"] == "skill://demo-skill/SKILL.md"
+    assert entry["frontmatter"] == {
+        "name": "demo-skill",
+        "description": "A demo skill",
+        "license": "MIT",
+    }
+    resources = {r["uri"]: r for r in entry["resources"]}
+    assert set(resources) == {
+        "skill://demo-skill/SKILL.md",
+        "skill://demo-skill/references/guide.md",
+        "skill://demo-skill/references/deep/notes%201.md",
+    }
+    for relative, uri in [
+        ("SKILL.md", "skill://demo-skill/SKILL.md"),
+        ("references/guide.md", "skill://demo-skill/references/guide.md"),
+        (
+            "references/deep/notes 1.md",
+            "skill://demo-skill/references/deep/notes%201.md",
+        ),
+    ]:
+        raw = (tmp_path / relative).read_bytes()
+        assert resources[uri]["digest"] == f"sha256:{hashlib.sha256(raw).hexdigest()}"
+        assert resources[uri]["size"] == len(raw)
+
+
+def test_skill_directories_list_direct_children(tmp_path):
+    _write_skill(tmp_path)
+
+    directories = mcp_skills.load_skill(tmp_path).directories()
+
+    assert set(directories) == {
+        "skill://demo-skill",
+        "skill://demo-skill/references",
+        "skill://demo-skill/references/deep",
+    }
+    assert directories["skill://demo-skill"] == [
+        {
+            "uri": "skill://demo-skill/references",
+            "name": "references",
+            "mimeType": "inode/directory",
+        },
+        {
+            "uri": "skill://demo-skill/SKILL.md",
+            "name": "SKILL.md",
+            "mimeType": "text/markdown",
+        },
+    ]
+    assert [c["name"] for c in directories["skill://demo-skill/references"]] == [
+        "deep",
+        "guide.md",
+    ]
+
+
+@pytest.mark.parametrize("name", ["Demo", "demo--skill", "-demo", "demo_skill"])
+def test_load_skill_rejects_invalid_names(tmp_path, name):
+    _write_skill(tmp_path, name=name)
+
+    with pytest.raises(ValueError, match="invalid skill name"):
+        mcp_skills.load_skill(tmp_path)
+
+
+def test_malformed_skill_is_not_served(tmp_path, monkeypatch):
+    (tmp_path / "SKILL.md").write_text("---\nname: [unclosed\n---\n")
+    monkeypatch.setattr(mcp_skills, "find_skill_dir", lambda: tmp_path)
+
+    assert mcp_skills.load_bundled_skills() == []
+
+
+def test_bundled_skill_is_valid():
+    skills = mcp_skills.load_bundled_skills()
+
+    assert [skill.uri for skill in skills] == ["skill://hugging-face-trackio/SKILL.md"]
+    names = {f.path.as_posix() for f in skills[0].files}
+    assert {"SKILL.md", "logging_metrics.md", "retrieving_metrics.md"} <= names
+
+
+def _fake_upload_api():
+    calls = []
+
+    def upload_folder(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(oid=f"commit-{len(calls)}")
+
+    return SimpleNamespace(upload_folder=upload_folder), calls
+
+
+def test_source_tree_upload_includes_skill(monkeypatch):
+    monkeypatch.setattr(deploy, "find_skill_dir", lambda: deploy.SOURCE_SKILL_DIR)
+    api, calls = _fake_upload_api()
+
+    commit = deploy._upload_source_tree(api, "user/space", parent_commit="base")
+
+    assert [c["path_in_repo"] for c in calls] == ["trackio", "trackio/_skill"]
+    assert calls[0]["parent_commit"] == "base"
+    assert calls[1]["folder_path"] == deploy.SOURCE_SKILL_DIR
+    assert calls[1]["parent_commit"] == "commit-1"
+    assert commit.oid == "commit-2"
+
+
+def test_source_tree_upload_skips_skill_when_packaged(monkeypatch):
+    monkeypatch.setattr(deploy, "find_skill_dir", lambda: mcp_skills.PACKAGED_SKILL_DIR)
+    api, calls = _fake_upload_api()
+
+    deploy._upload_source_tree(api, "user/space")
+
+    assert [c["path_in_repo"] for c in calls] == ["trackio"]
+
+
+@pytest.mark.parametrize("handshake", ["initialize", "discover"])
+def test_local_dashboard_serves_skill_over_mcp(temp_dir, handshake):
+    pytest.importorskip("mcp.server.extension")
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+    from mcp.shared.exceptions import MCPError
+    from mcp_types import Request, RequestParams
+    from pydantic import BaseModel, ConfigDict
+
+    class Params(RequestParams):
+        uri: str | None = None
+
+    class SkillsList(Request[Params, Literal["skills/list"]]):
+        method: Literal["skills/list"] = "skills/list"
+        params: Params
+
+    class SkillsGet(Request[Params, Literal["skills/get"]]):
+        method: Literal["skills/get"] = "skills/get"
+        params: Params
+
+    class DirectoryRead(Request[Params, Literal["resources/directory/read"]]):
+        method: Literal["resources/directory/read"] = "resources/directory/read"
+        params: Params
+
+    class AnyResult(BaseModel):
+        model_config = ConfigDict(extra="allow")
+
+    app, url, _, _ = trackio.show(
+        block_thread=False, open_browser=False, mcp_server=True
+    )
+
+    async def check() -> None:
+        async with streamable_http_client(f"{url.rstrip('/')}/mcp") as streams:
+            async with ClientSession(streams[0], streams[1]) as session:
+                hello = await getattr(session, handshake)()
+                assert hello.capabilities.extensions == {
+                    "io.modelcontextprotocol/skills": {"directoryRead": True}
+                }
+
+                listed = await session.send_request(
+                    SkillsList(params=Params()), AnyResult
+                )
+                (entry,) = listed.model_dump()["skills"]
+                assert entry["uri"] == "skill://hugging-face-trackio/SKILL.md"
+                assert entry["frontmatter"]["name"] == "hugging-face-trackio"
+
+                got = await session.send_request(
+                    SkillsGet(params=Params(uri=entry["uri"])), AnyResult
+                )
+                assert got.model_dump()["skill"] == entry
+
+                with pytest.raises(MCPError) as missing:
+                    await session.send_request(
+                        SkillsGet(params=Params(uri="skill://nope/SKILL.md")),
+                        AnyResult,
+                    )
+                assert missing.value.code == -32602
+
+                root = await session.send_request(
+                    DirectoryRead(params=Params(uri="skill://hugging-face-trackio")),
+                    AnyResult,
+                )
+                assert {r["uri"] for r in root.model_dump()["resources"]} == {
+                    r["uri"] for r in entry["resources"]
+                }
+
+                for resource in entry["resources"]:
+                    read = await session.read_resource(resource["uri"])
+                    raw = read.contents[0].text.encode("utf-8")
+                    digest = f"sha256:{hashlib.sha256(raw).hexdigest()}"
+                    assert digest == resource["digest"]
+                    assert len(raw) == resource["size"]
+
+    try:
+        asyncio.run(check())
+    finally:
+        app.close()
