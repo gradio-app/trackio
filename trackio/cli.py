@@ -2351,11 +2351,11 @@ def main():
             else:
                 print(format_metric_values(values))
         elif args.get_type == "snapshot":
-            if not args.step and not args.around and not getattr(args, "at_time", None):
+            at_time = getattr(args, "at_time", None)
+            if args.step is None and args.around is None and at_time is None:
                 error_exit(
                     "Provide --step, --around (with --window), or --at-time (with --window)."
                 )
-            at_time = getattr(args, "at_time", None)
             if remote:
                 snapshot = remote.predict(
                     args.project,

@@ -1064,3 +1064,49 @@ def test_crossed_move_runs_do_not_deadlock_on_spaces(temp_dir, monkeypatch):
         assert SQLiteStorage.get_runs("b") == ["from-a"]
     finally:
         trackio.sqlite_storage._close_all_persistent_connections()
+
+
+def _log_timed_steps(project):
+    SQLiteStorage.bulk_log(
+        project,
+        "run",
+        [{"loss": float(i), "acc": float(i) / 10} for i in range(12)],
+        steps=list(range(12)),
+        timestamps=[
+            f"2025-06-01T12:{i * 10 // 60:02d}:{i * 10 % 60:02d}.250000+00:00"
+            for i in range(12)
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "at_time",
+    [
+        "2025-06-01T12:01:00",
+        "2025-06-01 12:01:00",
+        "2025-06-01T12:01:00Z",
+        "2025-06-01T12:01:00+00:00",
+        "2025-06-01T14:01:00+02:00",
+    ],
+)
+def test_get_metric_values_at_time_window(temp_dir, at_time):
+    project = "proj_metric_values_at_time"
+    _log_timed_steps(project)
+
+    rows = SQLiteStorage.get_metric_values(
+        project, "run", "loss", at_time=at_time, window=20
+    )
+
+    assert [row["step"] for row in rows] == [4, 5, 6, 7]
+
+
+def test_get_snapshot_at_time_window(temp_dir):
+    project = "proj_snapshot_at_time"
+    _log_timed_steps(project)
+
+    snapshot = SQLiteStorage.get_snapshot(
+        project, "run", at_time="2025-06-01T12:01:00", window=10
+    )
+
+    assert sorted(snapshot) == ["acc", "loss"]
+    assert [entry["step"] for entry in snapshot["loss"]] == [5, 6]

@@ -60,6 +60,10 @@ _LOCKING_MODE_WHITELIST = frozenset({"normal", "exclusive"})
 _TEMP_STORE_WHITELIST = frozenset({"default", "file", "memory"})
 _READ_ONLY_QUERY_PREFIXES = ("select", "with", "pragma")
 _QUERY_MAX_ROWS = 10_000
+_AT_TIME_WINDOW_SQL = (
+    " AND julianday(timestamp) >= julianday(?) - ? / 86400.0"
+    " AND julianday(timestamp) <= julianday(?) + ? / 86400.0"
+)
 _MAX_LINEAGE_NODES = 1000
 _MAX_LINEAGE_EDGES = 5000
 _MAX_LINEAGE_LINK_ROWS = 10_000
@@ -4702,10 +4706,7 @@ class SQLiteStorage:
                 query += " AND step >= ? AND step <= ?"
                 params.extend([around_step - int(window), around_step + int(window)])
             elif at_time is not None and window is not None:
-                query += (
-                    " AND timestamp >= datetime(?, '-' || ? || ' seconds')"
-                    " AND timestamp <= datetime(?, '+' || ? || ' seconds')"
-                )
+                query += _AT_TIME_WINDOW_SQL
                 params.extend([at_time, int(window), at_time, int(window)])
 
             query += " ORDER BY timestamp"
@@ -4773,10 +4774,7 @@ class SQLiteStorage:
                 query += " AND step >= ? AND step <= ?"
                 params.extend([around_step - int(window), around_step + int(window)])
             elif at_time is not None and window is not None:
-                query += (
-                    " AND timestamp >= datetime(?, '-' || ? || ' seconds')"
-                    " AND timestamp <= datetime(?, '+' || ? || ' seconds')"
-                )
+                query += _AT_TIME_WINDOW_SQL
                 params.extend([at_time, int(window), at_time, int(window)])
 
             query += " ORDER BY timestamp"
