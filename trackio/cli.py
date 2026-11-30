@@ -2360,10 +2360,10 @@ def main():
                 snapshot = remote.predict(
                     args.project,
                     args.run,
-                    args.step,
-                    args.around,
-                    at_time,
-                    args.window,
+                    step=args.step,
+                    around_step=args.around,
+                    at_time=at_time,
+                    window=args.window,
                     api_name="/get_snapshot",
                 )
             else:

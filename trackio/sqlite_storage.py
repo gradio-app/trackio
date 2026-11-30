@@ -60,9 +60,16 @@ _LOCKING_MODE_WHITELIST = frozenset({"normal", "exclusive"})
 _TEMP_STORE_WHITELIST = frozenset({"default", "file", "memory"})
 _READ_ONLY_QUERY_PREFIXES = ("select", "with", "pragma")
 _QUERY_MAX_ROWS = 10_000
+# Rows within ±window seconds of an ISO timestamp. SQLite applies the offsets
+# on its integer-millisecond clock, so rows exactly at either edge are kept. The
+# date() bounds are a coarse prefilter that lets idx_metrics_run_timestamp narrow
+# the scan: an ISO timestamp inside the window starts with a date at most one day
+# from the window's UTC dates, whatever UTC offset it was written with.
 _AT_TIME_WINDOW_SQL = (
-    " AND julianday(timestamp) >= julianday(?) - ? / 86400.0"
-    " AND julianday(timestamp) <= julianday(?) + ? / 86400.0"
+    " AND timestamp >= date(?, ?, '-1 days')"
+    " AND timestamp < date(?, ?, '+2 days')"
+    " AND julianday(timestamp) >= julianday(?, ?)"
+    " AND julianday(timestamp) <= julianday(?, ?)"
 )
 _MAX_LINEAGE_NODES = 1000
 _MAX_LINEAGE_EDGES = 5000
@@ -74,6 +81,12 @@ _READ_ONLY_PRAGMAS = frozenset(
 _READ_ONLY_VALUE_PRAGMAS = frozenset({"user_version"})
 SEARCHABLE_SPAN_FIELDS = ("id", "name", "kind", "model", "status", "error", "metadata")
 TRACE_PAYLOAD_TYPE = "trackio.trace"
+
+
+def _at_time_window_params(at_time: str, window: int | float) -> list[str]:
+    seconds = int(window)
+    start, end = f"{-seconds:+d} seconds", f"{seconds:+d} seconds"
+    return [at_time, start, at_time, end, at_time, start, at_time, end]
 
 
 def _env_pragma_choice(name: str, whitelist: frozenset[str]) -> str | None:
@@ -4707,7 +4720,7 @@ class SQLiteStorage:
                 params.extend([around_step - int(window), around_step + int(window)])
             elif at_time is not None and window is not None:
                 query += _AT_TIME_WINDOW_SQL
-                params.extend([at_time, int(window), at_time, int(window)])
+                params.extend(_at_time_window_params(at_time, window))
 
             query += " ORDER BY timestamp"
             cursor.execute(query, params)
@@ -4775,7 +4788,7 @@ class SQLiteStorage:
                 params.extend([around_step - int(window), around_step + int(window)])
             elif at_time is not None and window is not None:
                 query += _AT_TIME_WINDOW_SQL
-                params.extend([at_time, int(window), at_time, int(window)])
+                params.extend(_at_time_window_params(at_time, window))
 
             query += " ORDER BY timestamp"
             cursor.execute(query, params)

@@ -56,3 +56,27 @@ def test_get_snapshot_requires_a_selector(logged_run, monkeypatch, capsys):
 
     assert exc.value.code != 0
     assert "Provide --step" in capsys.readouterr().err
+
+
+class _InProcessSpace:
+    """Answers remote.predict() by calling the Space's handler, as the API does."""
+
+    def predict(self, *args, api_name, **kwargs):
+        from trackio import server
+
+        return getattr(server, api_name.lstrip("/"))(*args, **kwargs)
+
+
+def test_get_snapshot_from_space_reaches_the_right_parameters(
+    logged_run, monkeypatch, capsys
+):
+    monkeypatch.setattr(cli, "_get_remote", lambda args: _InProcessSpace())
+
+    result = _run_cli(
+        monkeypatch,
+        capsys,
+        *["get", "snapshot", "--project", "cli_get", "--run", "run"],
+        *["--around", "2", "--window", "1", "--space", "user/space", "--json"],
+    )
+
+    assert [entry["step"] for entry in result["metrics"]["loss"]] == [1, 2, 3]
