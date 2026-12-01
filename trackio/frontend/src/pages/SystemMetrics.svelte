@@ -329,6 +329,7 @@
   });
 
   $effect(() => {
+    if (!hasLoaded) return;
     const previousAvailable = availableDevices;
     const nextAvailable = availableIndexedDevices;
     const filtered = selectedDevices.filter((device) =>

@@ -444,38 +444,6 @@
               />
             </div>
           {/if}
-          {#if currentPage === "system" && availableSystemDevices.length > 0}
-            <div class="device-group">
-              <label class="select-all-label">
-                <input
-                  type="checkbox"
-                  class="select-all-cb"
-                  checked={selectedSystemDevices.length === availableSystemDevices.length && availableSystemDevices.length > 0}
-                  use:setIndeterminate={selectedSystemDevices.length > 0 && selectedSystemDevices.length < availableSystemDevices.length}
-                  onchange={() => {
-                    if (selectedSystemDevices.length === availableSystemDevices.length) {
-                      selectedSystemDevices = [];
-                    } else {
-                      selectedSystemDevices = [...availableSystemDevices];
-                    }
-                  }}
-                />
-                <span class="section-sublabel">Devices ({availableSystemDevices.length})</span>
-              </label>
-              <div class="checkbox-group">
-                {#each availableSystemDevices as device}
-                  <label class="checkbox-item">
-                    <input
-                      type="checkbox"
-                      checked={selectedSystemDevices.includes(device)}
-                      onchange={() => toggleDevice(device)}
-                    />
-                    <span class="run-name" title={device}>{device}</span>
-                  </label>
-                {/each}
-              </div>
-            </div>
-          {/if}
         </div>
 
         {#if currentPage === "metrics" || currentPage === "system"}
@@ -545,6 +513,39 @@
               bind:value={metricFilter}
             />
           </div>
+
+          {#if currentPage === "system" && availableSystemDevices.length > 0}
+            <div class="device-group">
+              <label class="select-all-label">
+                <input
+                  type="checkbox"
+                  class="select-all-cb"
+                  checked={selectedSystemDevices.length === availableSystemDevices.length && availableSystemDevices.length > 0}
+                  use:setIndeterminate={selectedSystemDevices.length > 0 && selectedSystemDevices.length < availableSystemDevices.length}
+                  onchange={() => {
+                    if (selectedSystemDevices.length === availableSystemDevices.length) {
+                      selectedSystemDevices = [];
+                    } else {
+                      selectedSystemDevices = [...availableSystemDevices];
+                    }
+                  }}
+                />
+                <span class="section-sublabel">Devices ({availableSystemDevices.length})</span>
+              </label>
+              <div class="checkbox-group">
+                {#each availableSystemDevices as device}
+                  <label class="checkbox-item">
+                    <input
+                      type="checkbox"
+                      checked={selectedSystemDevices.includes(device)}
+                      onchange={() => toggleDevice(device)}
+                    />
+                    <span class="run-name" title={device}>{device}</span>
+                  </label>
+                {/each}
+              </div>
+            </div>
+          {/if}
         {/if}
 
         {#if currentPage === "media"}
