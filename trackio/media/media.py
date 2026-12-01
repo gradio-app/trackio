@@ -39,8 +39,9 @@ class TrackioMedia(ABC):
         if isinstance(self._value, str | Path):
             path = Path(self._value)
             return path.suffix[1:].lower()
-        if hasattr(self, "_format") and self._format:
-            return self._format
+        file_format = getattr(self, "_format", None)
+        if isinstance(file_format, str) and file_format:
+            return file_format
         return "unknown"
 
     def _get_relative_file_path(self) -> Path | None:

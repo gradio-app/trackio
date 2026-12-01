@@ -3,6 +3,7 @@
   import LinePlot from "../components/LinePlot.svelte";
   import Accordion from "../components/Accordion.svelte";
   import LoadingTrackio from "../components/LoadingTrackio.svelte";
+  import RunComparer from "../components/RunComparer.svelte";
   import { getSystemLogs, getSystemLogsBatch } from "../lib/api.js";
   import {
     createPollingTask,
@@ -14,15 +15,29 @@
     groupMetricsByPrefix,
     computeMetricPlotData,
     downsample,
+    filterMetricsByRegex,
+    processRunData,
     logsHaveNewData,
   } from "../lib/dataProcessing.js";
   import { buildColorMap } from "../lib/stores.js";
+  import {
+    AUTO_PANELS_PER_ROW,
+    getPlotColumns,
+    isAutoPanels,
+  } from "../lib/plotLayout.js";
 
   let {
     project = null,
     selectedRuns = [],
     allRuns = [],
-    smoothing = 5,
+    runConfigs = {},
+    smoothing = 10,
+    panelsPerRow = AUTO_PANELS_PER_ROW,
+    showComparer = false,
+    showHeaders = true,
+    logScaleX = false,
+    logScaleY = false,
+    metricFilter = "",
     appBootstrapReady = false,
     realtimeEnabled = true,
     availableDevices = $bindable([]),
@@ -32,6 +47,7 @@
   let systemData = $state([]);
   let metricNames = $state([]);
   let xLim = $state(null);
+  let xColumn = $state("time");
   let hasLoaded = $state(false);
   let loadError = $state(null);
   let batchEndpointAvailable = true;
@@ -45,7 +61,14 @@
 
   let runColorMap = $derived(buildColorMap(allRuns.length ? allRuns : selectedRuns));
 
-  let metricGroups = $derived(groupMetricsByPrefix(metricNames));
+  let autoLayout = $derived(isAutoPanels(panelsPerRow));
+
+  let allMetricGroups = $derived(groupMetricsByPrefix(metricNames));
+  let metricGroups = $derived(
+    groupMetricsByPrefix(
+      metricFilter ? filterMetricsByRegex(metricNames, metricFilter) : metricNames,
+    ),
+  );
   let groupNames = $derived(Object.keys(metricGroups));
 
   let plotDataByMetric = $derived.by(() => {
@@ -53,12 +76,7 @@
     const lim = xLim;
     for (const g of Object.values(metricGroups)) {
       for (const m of g.direct) {
-        if (!map.has(m)) map.set(m, computeMetricPlotData(systemData, "time", m, lim));
-      }
-      for (const sub of Object.values(g.subgroups)) {
-        for (const m of sub) {
-          if (!map.has(m)) map.set(m, computeMetricPlotData(systemData, "time", m, lim));
-        }
+        if (!map.has(m)) map.set(m, computeMetricPlotData(systemData, xColumn, m, lim));
       }
     }
     return map;
@@ -66,7 +84,7 @@
 
   let availableIndexedDevices = $derived.by(() => {
     const devices = [];
-    for (const [groupName, group] of Object.entries(metricGroups)) {
+    for (const [groupName, group] of Object.entries(allMetricGroups)) {
       for (const subName of sortSubgroupNames(Object.keys(group.subgroups))) {
         devices.push(formatIndexedSourceLabel(groupName, subName));
       }
@@ -88,7 +106,7 @@
     for (const [groupName, comparisonMetrics] of comparisonMetricsByGroup.entries()) {
       for (const [metricName, metrics] of Object.entries(comparisonMetrics)) {
         const key = `sys:${groupName}:compare:${metricName}`;
-        map.set(key, computeComparisonPlotData(systemData, "time", metrics, lim));
+        map.set(key, computeComparisonPlotData(systemData, xColumn, metrics, lim));
       }
     }
     return map;
@@ -155,32 +173,37 @@
 
     const allRows = [];
     const allMetrics = new Set();
+    let nextXColumn = "time";
 
     for (const run of selectedRuns) {
       const runKey = run.id ?? run.name;
       const logs = rawDataCache.get(runKey);
       if (!logs || logs.length === 0) continue;
 
-      const firstTs = new Date(logs[0].timestamp).getTime();
-      logs.forEach((row) => {
-        const timeSeconds = (new Date(row.timestamp).getTime() - firstTs) / 1000;
-        Object.keys(row).forEach((k) => {
-          if (typeof row[k] === "number" && k !== "step" && k !== "time") {
-            allMetrics.add(k);
-          }
-        });
-        allRows.push({
-          ...row,
-          time: timeSeconds,
-          run: run.name,
-          run_id: runKey,
-          series_key: runKey,
-          data_type: "original",
-        });
-      });
+      const result = processRunData(
+        logs,
+        run,
+        smoothing,
+        "time",
+        logScaleX,
+        logScaleY,
+      );
+      if (!result) continue;
+      nextXColumn = result.xColumn;
+      for (const row of result.rows) {
+        if (row.data_type === "original") {
+          Object.keys(row).forEach((k) => {
+            if (typeof row[k] === "number" && k !== "step" && k !== "time") {
+              allMetrics.add(k);
+            }
+          });
+        }
+        allRows.push(row);
+      }
     }
 
     metricNames = Array.from(allMetrics).sort();
+    xColumn = nextXColumn;
     systemData = allRows;
   }
 
@@ -326,13 +349,21 @@
   });
 
   $effect(() => {
+    logScaleX;
+    xLim = null;
+  });
+
+  $effect(() => {
     smoothing;
+    logScaleX;
+    logScaleY;
     if (hasLoaded) {
       processFromCache();
     }
   });
 
   $effect(() => {
+    if (!hasLoaded) return;
     const previousAvailable = availableDevices;
     const nextAvailable = availableIndexedDevices;
     const filtered = selectedDevices.filter((device) =>
@@ -549,7 +580,15 @@
         <li><strong>Apple Silicon:</strong> <code>pip install trackio[apple-gpu]</code> (requires <code>psutil</code>)</li>
       </ul>
     </div>
+  {:else if groupNames.length === 0}
+    <div class="empty-state">
+      <h2>No system metrics match the filter</h2>
+      <p>Clear or change the Metric Filter in the sidebar to see system metrics.</p>
+    </div>
   {:else}
+    {#if showComparer}
+      <RunComparer runs={selectedRuns} {runConfigs} colorMap={runColorMap} />
+    {/if}
     {#each groupNames as groupName}
       {@const group = metricGroups[groupName]}
       {@const directKey = `sys:${groupName}`}
@@ -557,9 +596,13 @@
       {@const orderedDirect = getOrderedMetrics(directKey, group.direct)}
       {@const comparisonMetrics = comparisonMetricsByGroup.get(groupName) ?? {}}
       {@const orderedComparisons = getOrderedMetrics(compareKey, Object.keys(comparisonMetrics))}
-      <Accordion label={groupName} open={true}>
+      <Accordion label={groupName} open={true} hidden={!showHeaders}>
         {#if orderedDirect.length > 0}
-          <div class="plot-grid">
+          <div
+            class="plot-grid"
+            class:auto={autoLayout}
+            style="--cols: {getPlotColumns(panelsPerRow, orderedDirect.length)}"
+          >
             {#each orderedDirect as metric, i}
               {@const plotResult = plotDataByMetric.get(metric) ?? { data: [], yExtent: undefined }}
               {@const plotData = plotResult.data}
@@ -567,9 +610,9 @@
               {#if plotData.length > 0}
                 <LinePlot
                   data={plotData}
-                  x="time"
+                  x={xColumn}
                   y={metric}
-                  title={metricTitle(metric, 1)}
+                  title={metricTitle(metric, showHeaders ? 1 : 0)}
                   colorMap={runColorMap}
                   colorField="series_key"
                   colorDisplayField="run"
@@ -589,7 +632,11 @@
 
         {#if orderedComparisons.length > 0}
           <div class="subgroup-list">
-            <div class="plot-grid">
+            <div
+              class="plot-grid"
+              class:auto={autoLayout}
+              style="--cols: {getPlotColumns(panelsPerRow, orderedComparisons.length)}"
+            >
               {#each orderedComparisons as metricName, i}
                 {@const plotKey = `sys:${groupName}:compare:${metricName}`}
                 {@const plotResult = comparisonPlotsByKey.get(plotKey) ?? { data: [], yExtent: undefined }}
@@ -598,10 +645,12 @@
                 {#if plotData.length > 0}
                   <LinePlot
                     data={plotData}
-                    x="time"
+                    x={xColumn}
                     y="value"
                     yLabel={metricTitleFromName(metricName)}
-                    title={metricTitleFromName(metricName)}
+                    title={metricTitleFromName(
+                      showHeaders ? metricName : `${groupName}/${metricName}`,
+                    )}
                     colorField="series_key"
                     colorDisplayField="run"
                     colorLabel="Run"
@@ -635,9 +684,32 @@
     min-height: 0;
   }
   .plot-grid {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px;
+    --plot-gap: 16px;
+    --plot-min-width: 300px;
+    --plot-max-cols: 4;
+    display: grid;
+    grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr));
+    gap: var(--plot-gap);
+  }
+  .plot-grid.auto {
+    grid-template-columns: repeat(
+      auto-fill,
+      minmax(
+        min(
+          100%,
+          max(
+            var(--plot-min-width),
+            (100% - (var(--plot-max-cols) - 1) * var(--plot-gap)) /
+              var(--plot-max-cols) - 0.01px
+          )
+        ),
+        1fr
+      )
+    );
+  }
+  .plot-grid :global(.plot-container) {
+    min-width: 0;
+    width: 100%;
   }
   .subgroup-list {
     margin-top: 16px;

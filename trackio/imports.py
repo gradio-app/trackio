@@ -1,5 +1,6 @@
 import csv
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 from trackio import deploy, utils
@@ -215,14 +216,14 @@ def import_tf_events(
         raise FileNotFoundError(f"TF events directory not found: {path}")
 
     # Use tbparse to read all tfevents files in the directory structure
-    reader = SummaryReader(str(path), extra_columns={"dir_name"})
+    reader = SummaryReader(str(path), extra_columns={"dir_name", "wall_time"})
     df = reader.scalars
 
     if df.empty:
         raise ValueError(f"No TensorFlow events data found in {path}")
 
     total_imported = 0
-    imported_runs = []
+    imported_runs: list[str] = []
 
     # Group by dir_name to create separate runs
     for dir_name, group_df in df.groupby("dir_name"):
@@ -254,13 +255,18 @@ def import_tf_events(
                 metrics_list.append(metrics)
                 steps.append(step)
 
-                # Use wall_time if present, else fallback
+                # Store wall_time (epoch seconds) in the same ISO UTC form as
+                # trackio.log() so time-based queries and the time x-axis work
                 if "wall_time" in group_df.columns and not utils.is_missing_value(
                     row["wall_time"]
                 ):
-                    timestamps.append(str(row["wall_time"]))
+                    timestamps.append(
+                        datetime.fromtimestamp(
+                            float(row["wall_time"]), tz=timezone.utc
+                        ).isoformat()
+                    )
                 else:
-                    timestamps.append("")
+                    timestamps.append(datetime.now(timezone.utc).isoformat())
 
             if metrics_list:
                 SQLiteStorage.bulk_log(
@@ -272,7 +278,7 @@ def import_tf_events(
                 )
 
                 total_imported += len(metrics_list)
-                imported_runs.append(run_name)
+                imported_runs.append(str(run_name))
 
                 print(
                     f"* Imported {len(metrics_list)} scalar events from directory '{dir_name}' as run '{run_name}'"

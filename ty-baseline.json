@@ -1,0 +1,85 @@
+{
+  "version": 0,
+  "files": {
+    "trackio/asgi_app.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 28,
+        "endColumn": 39,
+        "lineCount": 1
+      }
+    ],
+    "trackio/cli.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 22,
+        "endColumn": 28,
+        "lineCount": 1
+      }
+    ],
+    "trackio/deploy.py": [
+      {
+        "rule": "missing-attribute",
+        "startColumn": 8,
+        "endColumn": 40,
+        "lineCount": 1
+      }
+    ],
+    "trackio/logbook.py": [
+      {
+        "rule": "missing-argument",
+        "startColumn": 19,
+        "endColumn": 73,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-iterable",
+        "startColumn": 54,
+        "endColumn": 62,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 69,
+        "endColumn": 77,
+        "lineCount": 1
+      }
+    ],
+    "trackio/mcp_setup.py": [
+      {
+        "rule": "missing-module-member",
+        "startColumn": 39,
+        "endColumn": 46,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 13,
+        "endColumn": 42,
+        "lineCount": 1
+      }
+    ],
+    "trackio/run.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 16,
+        "endColumn": 49,
+        "lineCount": 1
+      }
+    ],
+    "trackio/server.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 41,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 41,
+        "lineCount": 1
+      }
+    ]
+  }
+}

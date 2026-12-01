@@ -3,6 +3,7 @@ import shutil
 import subprocess
 import warnings
 import wave
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -75,6 +76,7 @@ class TrackioAudio(TrackioMedia):
 
     def _save_media(self, file_path: Path):
         if isinstance(self._value, np.ndarray):
+            assert self._sample_rate is not None and self._format is not None
             TrackioAudio.write_audio(
                 data=self._value,
                 sample_rate=self._sample_rate,
@@ -114,7 +116,7 @@ class TrackioAudio(TrackioMedia):
             out = (arr * 32767.0).clip(-32768, 32767).astype(np.int16, copy=False)
             return np.ascontiguousarray(out)
 
-        converters: dict[np.dtype, callable] = {
+        converters: dict[np.dtype, Callable[[np.ndarray], np.ndarray]] = {
             np.dtype(np.int16): lambda a: a,
             np.dtype(np.int32): lambda a: (a.astype(np.int32) // 65536).astype(
                 np.int16, copy=False

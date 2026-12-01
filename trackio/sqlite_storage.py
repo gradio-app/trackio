@@ -4,23 +4,24 @@ import json as json_mod
 import os
 import shutil
 import sqlite3
+import sys
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock, local
-from typing import Any
+from typing import Any, cast
 
 try:
     import fcntl
 except ImportError:
     fcntl = None
 
-try:
+if sys.platform == "win32":
     import msvcrt as _msvcrt
-except ImportError:
+else:
     _msvcrt = None
 
 import huggingface_hub as hf
@@ -33,6 +34,7 @@ from trackio.typehints import (
     ARTIFACT_BLOB_UPLOAD_KIND,
     MEDIA_UPLOAD_KIND,
     Manifest,
+    ManifestEntry,
     Sha256Digest,
 )
 from trackio.utils import (
@@ -60,6 +62,17 @@ _LOCKING_MODE_WHITELIST = frozenset({"normal", "exclusive"})
 _TEMP_STORE_WHITELIST = frozenset({"default", "file", "memory"})
 _READ_ONLY_QUERY_PREFIXES = ("select", "with", "pragma")
 _QUERY_MAX_ROWS = 10_000
+# Rows within ±window seconds of an ISO timestamp. SQLite applies the offsets
+# on its integer-millisecond clock, so rows exactly at either edge are kept. The
+# date() bounds are a coarse prefilter that lets idx_metrics_run_timestamp narrow
+# the scan: an ISO timestamp inside the window starts with a date at most one day
+# from the window's UTC dates, whatever UTC offset it was written with.
+_AT_TIME_WINDOW_SQL = (
+    " AND timestamp >= date(?, ?, '-1 days')"
+    " AND timestamp < date(?, ?, '+2 days')"
+    " AND julianday(timestamp) >= julianday(?, ?)"
+    " AND julianday(timestamp) <= julianday(?, ?)"
+)
 _MAX_LINEAGE_NODES = 1000
 _MAX_LINEAGE_EDGES = 5000
 _MAX_LINEAGE_LINK_ROWS = 10_000
@@ -70,6 +83,12 @@ _READ_ONLY_PRAGMAS = frozenset(
 _READ_ONLY_VALUE_PRAGMAS = frozenset({"user_version"})
 SEARCHABLE_SPAN_FIELDS = ("id", "name", "kind", "model", "status", "error", "metadata")
 TRACE_PAYLOAD_TYPE = "trackio.trace"
+
+
+def _at_time_window_params(at_time: str, window: int | float) -> list[str]:
+    seconds = int(window)
+    start, end = f"{-seconds:+d} seconds", f"{seconds:+d} seconds"
+    return [at_time, start, at_time, end, at_time, start, at_time, end]
 
 
 def _env_pragma_choice(name: str, whitelist: frozenset[str]) -> str | None:
@@ -204,7 +223,7 @@ class ProcessLock:
             try:
                 if fcntl is not None:
                     fcntl.flock(self.lockfile.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                else:
+                elif _msvcrt is not None:
                     _msvcrt.locking(self.lockfile.fileno(), _msvcrt.LK_NBLCK, 1)
                 return self
             except (IOError, OSError):
@@ -591,7 +610,7 @@ class SQLiteStorage:
         timeout: float = 30.0,
         configure_pragmas: bool = True,
         row_factory=sqlite3.Row,
-    ) -> Iterator[sqlite3.Connection]:
+    ) -> Generator[sqlite3.Connection, None, None]:
         if on_spaces():
             # On Spaces, all callers share a single persistent connection
             # that is pragma-configured at creation time. The `configure_pragmas`
@@ -1388,7 +1407,9 @@ class SQLiteStorage:
             return []
 
     @staticmethod
-    def _decode_json_blob(value: object) -> dict[str, object]:
+    def _decode_json_blob(
+        value: str | bytes | bytearray | memoryview | None,
+    ) -> dict[str, object]:
         if value is None:
             return {}
         if isinstance(value, memoryview):
@@ -1402,7 +1423,9 @@ class SQLiteStorage:
         flattened_rows = []
         for row in rows:
             flat_row = {key: value for key, value in row.items() if key != json_col}
-            expanded = SQLiteStorage._decode_json_blob(row.get(json_col))
+            expanded = SQLiteStorage._decode_json_blob(
+                cast("str | bytes | None", row.get(json_col))
+            )
             for key, value in expanded.items():
                 if key not in flat_row:
                     flat_row[key] = value
@@ -2032,10 +2055,10 @@ class SQLiteStorage:
         project: str,
         run: str,
         metrics_list: list[dict],
-        steps: list[int] | None = None,
+        steps: Sequence[int | None] | None = None,
         timestamps: list[str] | None = None,
         config: dict | None = None,
-        log_ids: list[str] | None = None,
+        log_ids: Sequence[str | None] | None = None,
         space_id: str | None = None,
         run_id: str | None = None,
     ):
@@ -2091,7 +2114,7 @@ class SQLiteStorage:
                         metrics,
                         run=run,
                         run_id=resolved_run_id,
-                        step=steps[i],
+                        step=cast(int, steps[i]),
                         timestamp=timestamps[i],
                         log_id=lid,
                         space_id=space_id,
@@ -2181,7 +2204,7 @@ class SQLiteStorage:
         run: str,
         metrics_list: list[dict],
         timestamps: list[str] | None = None,
-        log_ids: list[str] | None = None,
+        log_ids: Sequence[str | None] | None = None,
         space_id: str | None = None,
         run_id: str | None = None,
     ):
@@ -2260,7 +2283,7 @@ class SQLiteStorage:
         levels: list[str],
         steps: list[int | None],
         timestamps: list[str] | None = None,
-        alert_ids: list[str] | None = None,
+        alert_ids: Sequence[str | None] | None = None,
         run_id: str | None = None,
     ):
         if not titles:
@@ -2325,6 +2348,21 @@ class SQLiteStorage:
                 conn.commit()
 
     @staticmethod
+    def is_iso_timestamp(value: str) -> bool:
+        """Whether SQLite reads `value` as a dated ISO 8601 timestamp in time queries."""
+        conn = sqlite3.connect(":memory:")
+        try:
+            return bool(
+                conn.execute(
+                    "SELECT julianday(?1) IS NOT NULL"
+                    " AND ?1 GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'",
+                    (str(value),),
+                ).fetchone()[0]
+            )
+        finally:
+            conn.close()
+
+    @staticmethod
     def get_alerts(
         project: str,
         run_name: str | None = None,
@@ -2356,7 +2394,7 @@ class SQLiteStorage:
                     conditions.append("level = ?")
                     params.append(level)
                 if since is not None:
-                    conditions.append("timestamp > ?")
+                    conditions.append("julianday(timestamp) > julianday(?)")
                     params.append(since)
                 if conditions:
                     query += " WHERE " + " AND ".join(conditions)
@@ -3438,7 +3476,10 @@ class SQLiteStorage:
     @staticmethod
     def get_runs(project: str) -> list[str]:
         """Get list of all runs for a project, ordered by creation time."""
-        return [record["name"] for record in SQLiteStorage.get_run_records(project)]
+        return cast(
+            "list[str]",
+            [record["name"] for record in SQLiteStorage.get_run_records(project)],
+        )
 
     @staticmethod
     def _validate_read_only_query(query: str) -> str:
@@ -3756,7 +3797,7 @@ class SQLiteStorage:
             pass
 
     @staticmethod
-    def delete_run(project: str, run: str, run_id: str | None = None) -> bool:
+    def delete_run(project: str, run: str | None, run_id: str | None = None) -> bool:
         """Delete a run from the database (metrics, config, system_metrics,
         alerts, traces, and artifact links). Artifact versions produced by the
         run are kept but their producer reference is cleared."""
@@ -3852,7 +3893,12 @@ class SQLiteStorage:
 
     @staticmethod
     def _rewrite_metrics_rows(
-        metrics_rows, new_run_name, old_prefix, new_prefix, include_run_id=False
+        metrics_rows,
+        new_run_name,
+        old_prefix,
+        new_prefix,
+        include_run_id=False,
+        extra_columns: tuple[str, ...] = (),
     ):
         """Deserialize metrics rows, update media paths, and reserialize."""
         result = []
@@ -3870,8 +3916,25 @@ class SQLiteStorage:
             )
             if include_run_id:
                 values = values + (row["run_id"],)
+            values = values + tuple(row[col] for col in extra_columns)
             result.append(values)
         return result
+
+    @staticmethod
+    def _sync_columns(
+        source_conn: sqlite3.Connection, target_conn: sqlite3.Connection, table: str
+    ) -> tuple[str, ...]:
+        """
+        Columns that track pending uploads and retry deduplication for a row and
+        exist on both sides of a move, so they can be carried across with it.
+        """
+        source_columns = SQLiteStorage._table_columns(source_conn, table)
+        target_columns = SQLiteStorage._table_columns(target_conn, table)
+        return tuple(
+            col
+            for col in ("log_id", "space_id")
+            if col in source_columns and col in target_columns
+        )
 
     @staticmethod
     def _rewrite_trace_rows(
@@ -4003,13 +4066,8 @@ class SQLiteStorage:
                         )
 
                 try:
-                    select_cols = (
-                        "run_id, timestamp, step, metrics"
-                        if supports_run_ids
-                        else "timestamp, step, metrics"
-                    )
                     cursor.execute(
-                        f"SELECT {select_cols} FROM metrics WHERE {run_col} = ?",
+                        f"SELECT id, metrics FROM metrics WHERE {run_col} = ?",
                         (run_value,),
                     )
                     metrics_rows = cursor.fetchall()
@@ -4032,7 +4090,7 @@ class SQLiteStorage:
                     )
                     old_prefix = (
                         new_prefix
-                        if target_media is None
+                        if target_media is None or source_media is None
                         else SQLiteStorage._media_prefix(source_media, project)
                     )
 
@@ -4043,39 +4101,18 @@ class SQLiteStorage:
                         updated = SQLiteStorage._update_media_paths(
                             metrics_deserialized, old_prefix, new_prefix
                         )
-                        if supports_run_ids:
-                            updated_rows.append(
-                                (
-                                    row["run_id"],
-                                    row["timestamp"],
-                                    new_name,
-                                    row["step"],
-                                    orjson.dumps(serialize_values(updated)),
-                                )
+                        updated_rows.append(
+                            (
+                                new_name,
+                                orjson.dumps(serialize_values(updated)),
+                                row["id"],
                             )
-                        else:
-                            updated_rows.append(
-                                (
-                                    row["timestamp"],
-                                    new_name,
-                                    row["step"],
-                                    orjson.dumps(serialize_values(updated)),
-                                )
-                            )
+                        )
 
-                    cursor.execute(
-                        f"DELETE FROM metrics WHERE {run_col} = ?", (run_value,)
+                    cursor.executemany(
+                        "UPDATE metrics SET run_name = ?, metrics = ? WHERE id = ?",
+                        updated_rows,
                     )
-                    if supports_run_ids:
-                        cursor.executemany(
-                            "INSERT INTO metrics (run_id, timestamp, run_name, step, metrics) VALUES (?, ?, ?, ?, ?)",
-                            updated_rows,
-                        )
-                    else:
-                        cursor.executemany(
-                            "INSERT INTO metrics (timestamp, run_name, step, metrics) VALUES (?, ?, ?, ?)",
-                            updated_rows,
-                        )
 
                     config_col = (
                         "run_id"
@@ -4168,7 +4205,7 @@ class SQLiteStorage:
                         except sqlite3.OperationalError:
                             pass
 
-                    if target_media is not None:
+                    if target_media is not None and source_media is not None:
                         SQLiteStorage._relocate_media_dir(
                             source_media, target_media, keep_source=shared_media
                         )
@@ -4250,12 +4287,10 @@ class SQLiteStorage:
                         source_conn, run_name=run, run_id=run_id, table="traces"
                     )
 
-                    metrics_select = (
-                        "SELECT timestamp, step, metrics"
-                        + (", run_id" if metrics_has_run_id else "")
-                        + f" FROM metrics WHERE {metrics_col} = ?"
+                    source_cursor.execute(
+                        f"SELECT * FROM metrics WHERE {metrics_col} = ?",
+                        (metrics_val,),
                     )
-                    source_cursor.execute(metrics_select, (metrics_val,))
                     metrics_rows = source_cursor.fetchall()
 
                     config_row = None
@@ -4273,12 +4308,10 @@ class SQLiteStorage:
                     if system_identity is not None:
                         try:
                             system_col, system_val = system_identity
-                            system_select = (
-                                "SELECT timestamp, metrics"
-                                + (", run_id" if system_has_run_id else "")
-                                + f" FROM system_metrics WHERE {system_col} = ?"
+                            source_cursor.execute(
+                                f"SELECT * FROM system_metrics WHERE {system_col} = ?",
+                                (system_val,),
                             )
-                            source_cursor.execute(system_select, (system_val,))
                             system_metrics_rows = source_cursor.fetchall()
                         except sqlite3.OperationalError:
                             system_metrics_rows = []
@@ -4378,29 +4411,35 @@ class SQLiteStorage:
                         use_metrics_run_id = (
                             metrics_has_run_id and target_metrics_run_id
                         )
+                        metrics_sync_columns = SQLiteStorage._sync_columns(
+                            source_conn, target_conn, "metrics"
+                        )
                         updated_rows = SQLiteStorage._rewrite_metrics_rows(
                             metrics_rows,
                             run,
                             old_prefix,
                             new_prefix,
                             include_run_id=use_metrics_run_id,
+                            extra_columns=metrics_sync_columns,
                         )
-
+                        metrics_columns = ["timestamp", "run_name", "step", "metrics"]
                         if use_metrics_run_id:
-                            target_cursor.executemany(
-                                "INSERT INTO metrics (timestamp, run_name, step, metrics, run_id) VALUES (?, ?, ?, ?, ?)",
-                                updated_rows,
-                            )
-                        elif target_metrics_run_id and generated_run_id is not None:
-                            target_cursor.executemany(
-                                "INSERT INTO metrics (timestamp, run_name, step, metrics, run_id) VALUES (?, ?, ?, ?, ?)",
-                                [row + (generated_run_id,) for row in updated_rows],
-                            )
-                        else:
-                            target_cursor.executemany(
-                                "INSERT INTO metrics (timestamp, run_name, step, metrics) VALUES (?, ?, ?, ?)",
-                                updated_rows,
-                            )
+                            metrics_columns.append("run_id")
+                        metrics_columns.extend(metrics_sync_columns)
+                        if (
+                            not use_metrics_run_id
+                            and target_metrics_run_id
+                            and generated_run_id is not None
+                        ):
+                            metrics_columns.append("run_id")
+                            updated_rows = [
+                                row + (generated_run_id,) for row in updated_rows
+                            ]
+                        target_cursor.executemany(
+                            f"INSERT INTO metrics ({', '.join(metrics_columns)}) "
+                            f"VALUES ({', '.join('?' * len(metrics_columns))})",
+                            updated_rows,
+                        )
 
                         if config_row:
                             if (
@@ -4446,49 +4485,31 @@ class SQLiteStorage:
                                     ),
                                 )
 
+                        system_sync_columns = SQLiteStorage._sync_columns(
+                            source_conn, target_conn, "system_metrics"
+                        )
                         for row in system_metrics_rows:
+                            system_values = {
+                                "timestamp": row["timestamp"],
+                                "run_name": run,
+                                "metrics": row["metrics"],
+                            }
+                            if (
+                                system_has_run_id
+                                and target_system_run_id
+                                and "run_id" in row.keys()
+                            ):
+                                system_values["run_id"] = row["run_id"]
+                            elif target_system_run_id and generated_run_id is not None:
+                                system_values["run_id"] = generated_run_id
+                            for col in system_sync_columns:
+                                system_values[col] = row[col]
                             try:
-                                if (
-                                    system_has_run_id
-                                    and target_system_run_id
-                                    and "run_id" in row.keys()
-                                ):
-                                    target_cursor.execute(
-                                        """
-                                        INSERT INTO system_metrics (timestamp, run_name, metrics, run_id)
-                                        VALUES (?, ?, ?, ?)
-                                        """,
-                                        (
-                                            row["timestamp"],
-                                            run,
-                                            row["metrics"],
-                                            row["run_id"],
-                                        ),
-                                    )
-                                elif (
-                                    target_system_run_id
-                                    and generated_run_id is not None
-                                ):
-                                    target_cursor.execute(
-                                        """
-                                        INSERT INTO system_metrics (timestamp, run_name, metrics, run_id)
-                                        VALUES (?, ?, ?, ?)
-                                        """,
-                                        (
-                                            row["timestamp"],
-                                            run,
-                                            row["metrics"],
-                                            generated_run_id,
-                                        ),
-                                    )
-                                else:
-                                    target_cursor.execute(
-                                        """
-                                        INSERT INTO system_metrics (timestamp, run_name, metrics)
-                                        VALUES (?, ?, ?)
-                                        """,
-                                        (row["timestamp"], run, row["metrics"]),
-                                    )
+                                target_cursor.execute(
+                                    f"INSERT INTO system_metrics ({', '.join(system_values)}) "
+                                    f"VALUES ({', '.join('?' * len(system_values))})",
+                                    tuple(system_values.values()),
+                                )
                             except sqlite3.OperationalError:
                                 pass
 
@@ -4702,11 +4723,8 @@ class SQLiteStorage:
                 query += " AND step >= ? AND step <= ?"
                 params.extend([around_step - int(window), around_step + int(window)])
             elif at_time is not None and window is not None:
-                query += (
-                    " AND timestamp >= datetime(?, '-' || ? || ' seconds')"
-                    " AND timestamp <= datetime(?, '+' || ? || ' seconds')"
-                )
-                params.extend([at_time, int(window), at_time, int(window)])
+                query += _AT_TIME_WINDOW_SQL
+                params.extend(_at_time_window_params(at_time, window))
 
             query += " ORDER BY timestamp"
             cursor.execute(query, params)
@@ -4773,11 +4791,8 @@ class SQLiteStorage:
                 query += " AND step >= ? AND step <= ?"
                 params.extend([around_step - int(window), around_step + int(window)])
             elif at_time is not None and window is not None:
-                query += (
-                    " AND timestamp >= datetime(?, '-' || ? || ' seconds')"
-                    " AND timestamp <= datetime(?, '+' || ? || ' seconds')"
-                )
-                params.extend([at_time, int(window), at_time, int(window)])
+                query += _AT_TIME_WINDOW_SQL
+                params.extend(_at_time_window_params(at_time, window))
 
             query += " ORDER BY timestamp"
             cursor.execute(query, params)
@@ -5070,7 +5085,7 @@ class SQLiteStorage:
         SQLiteStorage._clear_pending(project, "traces", trace_ids)
 
     @staticmethod
-    def _clear_pending(project: str, table: str, ids: list[int]) -> None:
+    def _clear_pending(project: str, table: str, ids: list[int] | list[str]) -> None:
         if not ids:
             return
         db_path = SQLiteStorage.get_project_db_path(project)
@@ -5237,7 +5252,11 @@ class SQLiteStorage:
             digest = entry["digest"]
             size = int(entry["size"])
             size_bytes += size
-            canonical_entry = {"path": path, "digest": digest, "size": size}
+            canonical_entry: ManifestEntry = {
+                "path": path,
+                "digest": digest,
+                "size": size,
+            }
             if references.is_reference_entry(entry):
                 canonical_entry["ref"] = entry["ref"]
             canonical.append(canonical_entry)
@@ -5278,6 +5297,7 @@ class SQLiteStorage:
             VALUES (?, ?, ?, ?)""",
             (name, type, description, now),
         )
+        assert cursor.lastrowid is not None
         return int(cursor.lastrowid)
 
     @staticmethod
@@ -5352,6 +5372,7 @@ class SQLiteStorage:
                 now,
             ),
         )
+        assert cursor.lastrowid is not None
         return int(cursor.lastrowid), next_version, True
 
     @staticmethod
@@ -5703,6 +5724,7 @@ class SQLiteStorage:
                     _emit_nonfatal_warning(
                         f"Could not remove pruned artifact blob {digest}: {exc}"
                     )
+            assert record is not None
             return record
 
     @staticmethod

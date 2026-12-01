@@ -161,6 +161,7 @@ class TrackioVideo(TrackioMedia):
         cmd += [out_path]
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
+            assert proc.stdin is not None
             for frame in frames:
                 proc.stdin.write(frame.tobytes())
         finally:
@@ -176,7 +177,7 @@ class TrackioVideo(TrackioMedia):
                 raise RuntimeError(f"ffmpeg failed with code {ret}\n{stderr}")
 
     @property
-    def _codec(self) -> str:
+    def _codec(self) -> VideoCodec:
         match self._format:
             case "gif":
                 return "gif"
@@ -190,6 +191,7 @@ class TrackioVideo(TrackioMedia):
     def _save_media(self, file_path: Path):
         if isinstance(self._value, np.ndarray):
             video = TrackioVideo._process_ndarray(self._value)
+            assert self._fps is not None
             TrackioVideo.write_video(file_path, video, fps=self._fps, codec=self._codec)
         elif isinstance(self._value, str | Path):
             if os.path.isfile(self._value):

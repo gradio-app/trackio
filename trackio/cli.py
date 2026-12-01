@@ -5,6 +5,7 @@ import re
 import shutil
 import sys
 from pathlib import Path
+from typing import TypedDict
 
 import huggingface_hub
 from huggingface_hub.utils import get_session
@@ -53,8 +54,22 @@ from trackio.server import get_project_summary, get_run_summary
 from trackio.sqlite_storage import SQLiteStorage
 
 
+class _PreviewOpts(TypedDict):
+    head: int
+    tail: int
+    raw_limit: int
+
+
 def _get_space(args):
     return getattr(args, "space", None)
+
+
+def _require_timestamp(value, flag):
+    if value is not None and not SQLiteStorage.is_iso_timestamp(value):
+        error_exit(
+            f"{flag} must be an ISO 8601 timestamp such as "
+            f"2025-06-01T12:00:00Z or 2025-06-01T14:00:00+02:00, got '{value}'."
+        )
 
 
 def _get_remote(args):
@@ -2150,12 +2165,13 @@ def main():
             else:
                 print(format_system_metric_names(system_metrics))
         elif args.list_type == "alerts":
+            _require_timestamp(args.since, "--since")
             if remote:
                 alerts = remote.predict(
                     args.project,
                     args.run,
-                    args.level,
-                    args.since,
+                    level=args.level,
+                    since=args.since,
                     api_name="/get_alerts",
                 )
             else:
@@ -2303,6 +2319,7 @@ def main():
                 print(format_run_summary(summary))
         elif args.get_type == "metric":
             at_time = getattr(args, "at_time", None)
+            _require_timestamp(at_time, "--at-time")
             if remote:
                 values = remote.predict(
                     args.project,
@@ -2351,19 +2368,20 @@ def main():
             else:
                 print(format_metric_values(values))
         elif args.get_type == "snapshot":
-            if not args.step and not args.around and not getattr(args, "at_time", None):
+            at_time = getattr(args, "at_time", None)
+            if args.step is None and args.around is None and at_time is None:
                 error_exit(
                     "Provide --step, --around (with --window), or --at-time (with --window)."
                 )
-            at_time = getattr(args, "at_time", None)
+            _require_timestamp(at_time, "--at-time")
             if remote:
                 snapshot = remote.predict(
                     args.project,
                     args.run,
-                    args.step,
-                    args.around,
-                    at_time,
-                    args.window,
+                    step=args.step,
+                    around_step=args.around,
+                    at_time=at_time,
+                    window=args.window,
                     api_name="/get_snapshot",
                 )
             else:
@@ -2515,12 +2533,13 @@ def main():
         elif args.get_type == "trace-summary":
             _handle_get_trace_summary(args, remote)
         elif args.get_type == "alerts":
+            _require_timestamp(args.since, "--since")
             if remote:
                 alerts = remote.predict(
                     args.project,
                     args.run,
-                    args.level,
-                    args.since,
+                    level=args.level,
+                    since=args.since,
                     api_name="/get_alerts",
                 )
             else:
@@ -2836,7 +2855,7 @@ def _handle_logbook(args):
         elif action == "read":
             source, view = lb.split_read_view(args.path)
             proj = lb.resolve_read_source(source)
-            preview_opts = {
+            preview_opts: _PreviewOpts = {
                 "head": lb.DEFAULT_HEAD
                 if getattr(args, "head", None) is None
                 else args.head,

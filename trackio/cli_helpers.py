@@ -2,7 +2,7 @@ import json
 import re
 import sys
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, NoReturn
 
 from trackio import references
 
@@ -318,7 +318,7 @@ def format_query_result(result: dict[str, Any]) -> str:
     return "\n".join(output)
 
 
-def error_exit(message: str, code: int = 1) -> None:
+def error_exit(message: str, code: int = 1) -> NoReturn:
     """Print error message and exit."""
     print(f"Error: {message}", file=sys.stderr)
     sys.exit(code)

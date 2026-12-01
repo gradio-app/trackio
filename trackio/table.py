@@ -56,7 +56,7 @@ class Table:
         columns: list[str] | None,
         data: list[list[Any]] | None,
         dataframe: Any | None,
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str | int, Any]]:
         if dataframe is not None:
             try:
                 records = dataframe.to_dict(orient="records")
@@ -72,9 +72,9 @@ class Table:
         if data and isinstance(data[0], dict):
             return [dict(row) for row in data]
 
-        normalized_rows: list[dict[str, Any]] = []
+        normalized_rows: list[dict[str | int, Any]] = []
         for row in data:
-            row_dict: dict[str, Any] = {}
+            row_dict: dict[str | int, Any] = {}
             if columns is None:
                 for idx, value in enumerate(row):
                     row_dict[idx] = value
@@ -86,7 +86,7 @@ class Table:
             normalized_rows.append(row_dict)
         return normalized_rows
 
-    def _has_media_objects(self, rows: list[dict[str, Any]]) -> bool:
+    def _has_media_objects(self, rows: list[dict[str | int, Any]]) -> bool:
         """Check if rows contain any TrackioMedia objects or lists of TrackioMedia objects."""
         for row in rows:
             for value in row.values():
