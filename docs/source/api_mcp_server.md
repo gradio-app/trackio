@@ -174,7 +174,7 @@ To add Trackio to clients that support streamable-HTTP MCP servers, use a config
 The MCP server also serves Trackio's agent skill (the same files `trackio skills add` installs) using the MCP [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview) (`io.modelcontextprotocol/skills`, SEP-2640). Agents that connect to the server get both the tools and the instructions for using Trackio well: how to log metrics, add alerts, and query runs, traces, and logbooks. Nothing needs to be installed locally.
 
 - The server advertises `io.modelcontextprotocol/skills` with `directoryRead: true` in its capabilities and implements `skills/list`, `skills/get`, and `resources/directory/read`.
-- Each skill file is an MCP resource under `skill://hugging-face-trackio/`, starting at `skill://hugging-face-trackio/SKILL.md`. Clients without the Skills extension can still read these through `resources/list` and `resources/read`. The server instructions point agents to the skill's URI.
+- Each skill file is an MCP resource under `skill://huggingface-trackio/`, starting at `skill://huggingface-trackio/SKILL.md`. Clients without the Skills extension can still read these through `resources/list` and `resources/read`. The server instructions point agents to the skill's URI.
 - The skill shipped with your installed Trackio version is served, so its instructions always match the server's tools.
 
 Serving skills requires `mcp>=2.0`, which `pip install "trackio[mcp]"` installs by default. With older `mcp` versions only the tools are exposed.

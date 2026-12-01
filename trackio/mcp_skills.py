@@ -117,8 +117,6 @@ def _parse_frontmatter(skill_md: Path) -> dict[str, Any]:
         raise ValueError(f"{skill_md} has invalid YAML frontmatter: {e}") from e
     if not isinstance(frontmatter, dict):
         raise ValueError(f"{skill_md} frontmatter must be a mapping")
-    # skills/list returns the frontmatter as JSON, so turn YAML-only values
-    # (dates, sets, non-string keys) into JSON ones now
     frontmatter = json.loads(json.dumps(frontmatter, default=str))
     name = frontmatter.get("name")
     description = frontmatter.get("description")

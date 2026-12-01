@@ -1,5 +1,5 @@
 ---
-name: hugging-face-trackio
+name: huggingface-trackio
 description: Track, visualize, query, and share ML training experiments and agent traces with Trackio. Use when logging metrics from training code (PyTorch, TRL/Transformers trainers, or Hugging Face Jobs), setting up a real-time training dashboard on a Hugging Face Space, firing alerts on training problems (optionally to Slack/Discord webhooks), retrieving runs, metrics, alerts, or traces as JSON with the trackio CLI or Trackio's MCP server, analyzing agent latency, cost, and tool failures, running SQL over logged data, or keeping and publishing an experiment logbook.
 ---
 

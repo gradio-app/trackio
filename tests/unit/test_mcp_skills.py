@@ -129,7 +129,7 @@ def test_skills_failure_falls_back_to_tools_only(monkeypatch):
 def test_bundled_skill_is_valid():
     skills = mcp_skills.load_bundled_skills()
 
-    assert [skill.uri for skill in skills] == ["skill://hugging-face-trackio/SKILL.md"]
+    assert [skill.uri for skill in skills] == ["skill://huggingface-trackio/SKILL.md"]
     names = {f.path.as_posix() for f in skills[0].files}
     assert {"SKILL.md", "logging_metrics.md", "retrieving_metrics.md"} <= names
 
@@ -236,8 +236,8 @@ def test_local_dashboard_serves_skill_over_mcp(temp_dir, handshake):
                     SkillsList(params=Params()), AnyResult
                 )
                 (entry,) = listed.model_dump()["skills"]
-                assert entry["uri"] == "skill://hugging-face-trackio/SKILL.md"
-                assert entry["frontmatter"]["name"] == "hugging-face-trackio"
+                assert entry["uri"] == "skill://huggingface-trackio/SKILL.md"
+                assert entry["frontmatter"]["name"] == "huggingface-trackio"
 
                 got = await session.send_request(
                     SkillsGet(params=Params(uri=entry["uri"])), AnyResult
@@ -252,7 +252,7 @@ def test_local_dashboard_serves_skill_over_mcp(temp_dir, handshake):
                 assert missing.value.code == -32602
 
                 root = await session.send_request(
-                    DirectoryRead(params=Params(uri="skill://hugging-face-trackio")),
+                    DirectoryRead(params=Params(uri="skill://huggingface-trackio")),
                     AnyResult,
                 )
                 assert {r["uri"] for r in root.model_dump()["resources"]} == {
