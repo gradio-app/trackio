@@ -1,5 +1,16 @@
 # trackio
 
+## 0.46.0
+
+### Features
+
+- [#761](https://github.com/gradio-app/trackio/pull/761) [`5be5b07`](https://github.com/gradio-app/trackio/commit/5be5b079e2befb405c0a213139bbd2b4e1dbf24e) - Keep a run's config on resume and its sync ids on rename and move.  Thanks @abidlabs!
+- [#770](https://github.com/gradio-app/trackio/pull/770) [`eafde6c`](https://github.com/gradio-app/trackio/commit/eafde6ccc9fb69b09636681599f544eb9c93eddc) - Apply the smoothing slider to System Metrics plots.  Thanks @abidlabs!
+- [#760](https://github.com/gradio-app/trackio/pull/760) [`1aa7666`](https://github.com/gradio-app/trackio/commit/1aa766600848c980c2774d4cf2524c2383e97a7e) - Require write access for force_sync and reject cross-site writes on Spaces.  Thanks @abidlabs!
+- [#771](https://github.com/gradio-app/trackio/pull/771) [`0d13ac3`](https://github.com/gradio-app/trackio/commit/0d13ac3e6124f5e4ec4d2d88c28c39cb938b88d4) - Add type checking with `ty` 1.0.  Thanks @abidlabs!
+- [#763](https://github.com/gradio-app/trackio/pull/763) [`9432e6b`](https://github.com/gradio-app/trackio/commit/9432e6b094f21ab5ea33dbde064c24521f7acd62) - Add `trackio export --format lean`, code provenance (`trackio verify`), and a Lean-generated model example.  Thanks @abidlabs!
+- [#762](https://github.com/gradio-app/trackio/pull/762) [`ca5f1e4`](https://github.com/gradio-app/trackio/commit/ca5f1e4531a90d53ae1339610b9053ebc0c49a0b) - Flush every unfinished run at exit and stop the sender thread spinning after finish.  Thanks @abidlabs!
+
 ## 0.45.1
 
 ### Features
