@@ -25,6 +25,7 @@ discriminator — shared by the artifact, storage, server, and CLI layers.
 import importlib
 import shutil
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
@@ -38,7 +39,7 @@ from trackio.typehints import ETag, Sha256Digest
 DEFAULT_MAX_OBJECTS = 10_000
 
 
-def validate_reference_uri(uri: str) -> tuple[str, str]:
+def validate_reference_uri(uri: object) -> tuple[str, str]:
     """Validate an external reference URI and return `(scheme, uri)`.
 
     The URI must be a non-empty string carrying a scheme and free of NUL and
@@ -89,7 +90,7 @@ def default_reference_name(uri: str) -> str:
     return tail or parts.netloc
 
 
-def is_reference_entry(entry: dict) -> bool:
+def is_reference_entry(entry: Mapping[str, object]) -> bool:
     """True if a manifest entry is an external reference (carries a `ref` URI)
     rather than a blob staged into content-addressed storage."""
     return "ref" in entry

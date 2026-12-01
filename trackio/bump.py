@@ -52,7 +52,7 @@ class BumpError(RuntimeError):
     pass
 
 
-def _version_tuple(version: str) -> tuple[int, int, int] | None:
+def _version_tuple(version: str) -> tuple[int, ...] | None:
     match = _VERSION_PATTERN.match(version)
     if match is None:
         return None
@@ -102,7 +102,8 @@ def _check_bumpable(space_id: str, space_version: str | None) -> str:
             f"Space '{space_id}' pins Trackio {space_version!r}, which is not a final "
             "release that `trackio bump` can compare safely."
         )
-    if remote < _version_tuple(MIN_BUMPABLE_VERSION):
+    minimum = _version_tuple(MIN_BUMPABLE_VERSION)
+    if minimum is not None and remote < minimum:
         raise BumpError(
             f"Space '{space_id}' runs Trackio {space_version}, which is older than "
             f"{MIN_BUMPABLE_VERSION}, the oldest version `trackio bump` supports."
@@ -288,8 +289,8 @@ def _wait_for_stage(
 
 
 def _runtime_operations(
-    space_id: str, hf_api: huggingface_hub.HfApi, revision: str
-) -> list[huggingface_hub.CommitOperationAdd]:
+    space_id: str, hf_api: huggingface_hub.HfApi, revision: str | None
+) -> list[huggingface_hub.CommitOperationAdd | huggingface_hub.CommitOperationDelete]:
     repo_files = set(
         hf_api.list_repo_files(space_id, repo_type="space", revision=revision)
     )
@@ -303,7 +304,9 @@ def _runtime_operations(
     app_py = deploy._space_app_py(
         deploy._CUSTOM_SPACE_FRONTEND_DIR if has_custom_frontend else None
     )
-    operations = [
+    operations: list[
+        huggingface_hub.CommitOperationAdd | huggingface_hub.CommitOperationDelete
+    ] = [
         huggingface_hub.CommitOperationAdd(
             "requirements.txt", io.BytesIO(requirements.encode("utf-8"))
         ),

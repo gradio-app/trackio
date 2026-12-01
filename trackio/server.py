@@ -16,7 +16,7 @@ from collections import deque
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, TypedDict, cast
 from urllib.parse import urlencode
 
 import httpx2
@@ -43,11 +43,65 @@ from trackio.typehints import (
     AlertEntry,
     ArtifactBlobUploadEntry,
     LogEntry,
+    Manifest,
     Sha256Digest,
     SystemLogEntry,
     UploadEntry,
 )
 from trackio.utils import canonical_project_name, on_spaces
+
+
+class _MetricBatch(TypedDict):
+    metrics: list[dict[str, Any]]
+    steps: list[int | None]
+    log_ids: list[str | None]
+    config: dict[str, Any] | None
+
+
+class _SystemMetricBatch(TypedDict):
+    metrics: list[dict[str, Any]]
+    timestamps: list[str | None]
+    log_ids: list[str | None]
+
+
+class _AlertBatch(TypedDict):
+    titles: list[str]
+    texts: list[str | None]
+    levels: list[str]
+    steps: list[int | None]
+    timestamps: list[str | None]
+    alert_ids: list[str | None]
+
+
+class _BulkLogPayload(TypedDict):
+    project: str
+    run: str
+    run_id: str | None
+    metrics_list: list[dict[str, Any]]
+    steps: list[int | None]
+    config: dict[str, Any] | None
+    log_ids: list[str | None] | None
+
+
+class _BulkLogSystemPayload(TypedDict):
+    project: str
+    run: str
+    run_id: str | None
+    metrics_list: list[dict[str, Any]]
+    timestamps: list[str]
+    log_ids: list[str | None] | None
+
+
+class _BulkAlertPayload(TypedDict):
+    project: str
+    run: str
+    run_id: str | None
+    titles: list[str]
+    texts: list[str | None]
+    levels: list[str]
+    steps: list[int | None]
+    timestamps: list[str]
+    alert_ids: list[str | None] | None
 
 
 def _validate_sha256_digest(digest: Any) -> Sha256Digest:
@@ -759,7 +813,7 @@ def artifact_log(
         name=name,
         type=type,
         description=description,
-        manifest=manifest,
+        manifest=cast(Manifest, manifest),
         metadata=metadata,
         aliases=aliases,
         run_name=run_name,
@@ -852,7 +906,7 @@ def bulk_log(
 ) -> None:
     assert_can_write_metrics(request, hf_token)
 
-    logs_by_run = {}
+    logs_by_run: dict[tuple[str, str, str | None], _MetricBatch] = {}
     for log_entry in logs:
         key = (log_entry["project"], log_entry["run"], log_entry.get("run_id"))
         if key not in logs_by_run:
@@ -870,7 +924,7 @@ def bulk_log(
 
     for (project, run, run_id), data in logs_by_run.items():
         has_log_ids = any(lid is not None for lid in data["log_ids"])
-        payload = dict(
+        payload = _BulkLogPayload(
             project=project,
             run=run,
             run_id=run_id,
@@ -892,7 +946,7 @@ def bulk_log_system(
 ) -> None:
     assert_can_write_metrics(request, hf_token)
 
-    logs_by_run = {}
+    logs_by_run: dict[tuple[str, str, str | None], _SystemMetricBatch] = {}
     for log_entry in logs:
         key = (log_entry["project"], log_entry["run"], log_entry.get("run_id"))
         if key not in logs_by_run:
@@ -903,7 +957,7 @@ def bulk_log_system(
 
     for (project, run, run_id), data in logs_by_run.items():
         has_log_ids = any(lid is not None for lid in data["log_ids"])
-        payload = dict(
+        payload = _BulkLogSystemPayload(
             project=project,
             run=run,
             run_id=run_id,
@@ -924,7 +978,7 @@ def bulk_alert(
 ) -> None:
     assert_can_write_metrics(request, hf_token)
 
-    alerts_by_run: dict[tuple, dict] = {}
+    alerts_by_run: dict[tuple[str, str, str | None], _AlertBatch] = {}
     for entry in alerts:
         key = (entry["project"], entry["run"], entry.get("run_id"))
         if key not in alerts_by_run:
@@ -945,7 +999,7 @@ def bulk_alert(
 
     for (project, run, run_id), data in alerts_by_run.items():
         has_alert_ids = any(aid is not None for aid in data["alert_ids"])
-        payload = dict(
+        payload = _BulkAlertPayload(
             project=project,
             run=run,
             run_id=run_id,

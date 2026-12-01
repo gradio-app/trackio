@@ -9,6 +9,7 @@ import warnings
 from collections import Counter
 from importlib.resources import files
 from pathlib import Path
+from typing import TypedDict, cast
 
 import huggingface_hub
 from huggingface_hub import Volume
@@ -70,6 +71,13 @@ def _readme_linked_hub_yaml(dataset_id: str | None) -> str:
 _CUSTOM_SPACE_FRONTEND_DIR = "trackio_custom_frontend"
 
 
+class _UploadFolderKwargs(TypedDict, total=False):
+    repo_id: str
+    repo_type: str
+    folder_path: str
+    path_in_repo: str
+
+
 def _space_app_py(frontend_dir: str | None = None) -> str:
     if frontend_dir is None:
         return "import trackio\ntrackio.show()\n"
@@ -84,7 +92,7 @@ def _upload_frontend_folder(
     folder_path: str | Path,
     path_in_repo: str | None = None,
 ) -> None:
-    kwargs = {
+    kwargs: _UploadFolderKwargs = {
         "repo_id": repo_id,
         "repo_type": repo_type,
         "folder_path": str(folder_path),
@@ -292,7 +300,7 @@ def _get_source_install_dependencies() -> str:
     except ModuleNotFoundError:
         import tomli as tomllib  # noqa: PLC0415
 
-    trackio_path = files("trackio")
+    trackio_path = cast(Path, files("trackio"))
     pyproject_path = Path(trackio_path).parent / "pyproject.toml"
     with open(pyproject_path, "rb") as f:
         pyproject = tomllib.load(f)
@@ -339,7 +347,7 @@ def _upload_source_tree(
     return hf_api.upload_folder(
         repo_id=space_id,
         repo_type="space",
-        folder_path=files("trackio"),
+        folder_path=cast(Path, files("trackio")),
         path_in_repo="trackio",
         parent_commit=parent_commit,
         ignore_patterns=[
@@ -374,7 +382,7 @@ def deploy_as_space(
     if dataset_id is not None:
         warn_dataset_persistence_deprecated()
 
-    trackio_path = files("trackio")
+    trackio_path = cast(Path, files("trackio"))
 
     hf_api = huggingface_hub.HfApi()
 

@@ -29,9 +29,11 @@ including `latest`, are last-writer-wins under the same order.
 import sqlite3
 import tempfile
 from pathlib import Path
+from typing import cast
 
 import huggingface_hub
 import orjson
+from huggingface_hub import BucketFile
 from huggingface_hub.errors import BucketNotFoundError
 from huggingface_hub.utils import get_token
 
@@ -122,7 +124,7 @@ class BucketRegistryStorage:
                 return None
             return orjson.loads(local.read_bytes())
 
-    def _upload_objects(self, objects: list[tuple[bytes, str]]) -> None:
+    def _upload_objects(self, objects: list[tuple[str | Path | bytes, str]]) -> None:
         huggingface_hub.batch_bucket_files(
             self.bucket_id, add=objects, token=self._token()
         )
@@ -142,7 +144,7 @@ class BucketRegistryStorage:
             return []
         events = []
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
-            files = [
+            files: list[tuple[str | BucketFile, str | Path]] = [
                 (_event_path(registry, uid), str(Path(tmpdir) / f"{uid}.json"))
                 for uid in event_uids
             ]
@@ -226,12 +228,14 @@ class BucketRegistryStorage:
 
         registries = []
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
-            files = []
+            files: list[tuple[str, str]] = []
             for index, remote_path in enumerate(manifest_paths):
                 local_path = Path(tmpdir) / f"{index}.json"
                 files.append((remote_path, str(local_path)))
             huggingface_hub.download_bucket_files(
-                self.bucket_id, files=files, token=self._token()
+                self.bucket_id,
+                files=cast("list[tuple[str | BucketFile, str | Path]]", files),
+                token=self._token(),
             )
             for remote_path, local_path in files:
                 local = Path(local_path)
@@ -349,6 +353,7 @@ class BucketRegistryStorage:
             row = RegistryStorage.get_collection_cursor(conn, name)
         finally:
             conn.close()
+        assert row is not None
         return {
             "name": row["name"],
             "type": row["type"],

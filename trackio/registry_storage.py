@@ -519,7 +519,9 @@ class RegistryStorage:
                 },
             ),
         )
-        return RegistryStorage._collection_id_cursor(conn, name), True
+        collection_id = RegistryStorage._collection_id_cursor(conn, name)
+        assert collection_id is not None
+        return collection_id, True
 
     @staticmethod
     def _reassign_collection_alias_cursor(
@@ -662,6 +664,7 @@ class RegistryStorage:
                 ts,
             ),
         )
+        assert cursor.lastrowid is not None
         link_id = int(cursor.lastrowid)
         cursor.execute(
             "UPDATE collections SET next_version = ? WHERE id = ?",

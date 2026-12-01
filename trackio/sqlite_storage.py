@@ -4,23 +4,24 @@ import json as json_mod
 import os
 import shutil
 import sqlite3
+import sys
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock, local
-from typing import Any
+from typing import Any, cast
 
 try:
     import fcntl
 except ImportError:
     fcntl = None
 
-try:
+if sys.platform == "win32":
     import msvcrt as _msvcrt
-except ImportError:
+else:
     _msvcrt = None
 
 import huggingface_hub as hf
@@ -33,6 +34,7 @@ from trackio.typehints import (
     ARTIFACT_BLOB_UPLOAD_KIND,
     MEDIA_UPLOAD_KIND,
     Manifest,
+    ManifestEntry,
     Sha256Digest,
 )
 from trackio.utils import (
@@ -221,7 +223,7 @@ class ProcessLock:
             try:
                 if fcntl is not None:
                     fcntl.flock(self.lockfile.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                else:
+                elif _msvcrt is not None:
                     _msvcrt.locking(self.lockfile.fileno(), _msvcrt.LK_NBLCK, 1)
                 return self
             except (IOError, OSError):
@@ -608,7 +610,7 @@ class SQLiteStorage:
         timeout: float = 30.0,
         configure_pragmas: bool = True,
         row_factory=sqlite3.Row,
-    ) -> Iterator[sqlite3.Connection]:
+    ) -> Generator[sqlite3.Connection, None, None]:
         if on_spaces():
             # On Spaces, all callers share a single persistent connection
             # that is pragma-configured at creation time. The `configure_pragmas`
@@ -1405,7 +1407,9 @@ class SQLiteStorage:
             return []
 
     @staticmethod
-    def _decode_json_blob(value: object) -> dict[str, object]:
+    def _decode_json_blob(
+        value: str | bytes | bytearray | memoryview | None,
+    ) -> dict[str, object]:
         if value is None:
             return {}
         if isinstance(value, memoryview):
@@ -1419,7 +1423,9 @@ class SQLiteStorage:
         flattened_rows = []
         for row in rows:
             flat_row = {key: value for key, value in row.items() if key != json_col}
-            expanded = SQLiteStorage._decode_json_blob(row.get(json_col))
+            expanded = SQLiteStorage._decode_json_blob(
+                cast("str | bytes | None", row.get(json_col))
+            )
             for key, value in expanded.items():
                 if key not in flat_row:
                     flat_row[key] = value
@@ -2049,10 +2055,10 @@ class SQLiteStorage:
         project: str,
         run: str,
         metrics_list: list[dict],
-        steps: list[int] | None = None,
+        steps: Sequence[int | None] | None = None,
         timestamps: list[str] | None = None,
         config: dict | None = None,
-        log_ids: list[str] | None = None,
+        log_ids: Sequence[str | None] | None = None,
         space_id: str | None = None,
         run_id: str | None = None,
     ):
@@ -2108,7 +2114,7 @@ class SQLiteStorage:
                         metrics,
                         run=run,
                         run_id=resolved_run_id,
-                        step=steps[i],
+                        step=cast(int, steps[i]),
                         timestamp=timestamps[i],
                         log_id=lid,
                         space_id=space_id,
@@ -2198,7 +2204,7 @@ class SQLiteStorage:
         run: str,
         metrics_list: list[dict],
         timestamps: list[str] | None = None,
-        log_ids: list[str] | None = None,
+        log_ids: Sequence[str | None] | None = None,
         space_id: str | None = None,
         run_id: str | None = None,
     ):
@@ -2277,7 +2283,7 @@ class SQLiteStorage:
         levels: list[str],
         steps: list[int | None],
         timestamps: list[str] | None = None,
-        alert_ids: list[str] | None = None,
+        alert_ids: Sequence[str | None] | None = None,
         run_id: str | None = None,
     ):
         if not titles:
@@ -3470,7 +3476,10 @@ class SQLiteStorage:
     @staticmethod
     def get_runs(project: str) -> list[str]:
         """Get list of all runs for a project, ordered by creation time."""
-        return [record["name"] for record in SQLiteStorage.get_run_records(project)]
+        return cast(
+            "list[str]",
+            [record["name"] for record in SQLiteStorage.get_run_records(project)],
+        )
 
     @staticmethod
     def _validate_read_only_query(query: str) -> str:
@@ -3788,7 +3797,7 @@ class SQLiteStorage:
             pass
 
     @staticmethod
-    def delete_run(project: str, run: str, run_id: str | None = None) -> bool:
+    def delete_run(project: str, run: str | None, run_id: str | None = None) -> bool:
         """Delete a run from the database (metrics, config, system_metrics,
         alerts, traces, and artifact links). Artifact versions produced by the
         run are kept but their producer reference is cleared."""
@@ -4081,7 +4090,7 @@ class SQLiteStorage:
                     )
                     old_prefix = (
                         new_prefix
-                        if target_media is None
+                        if target_media is None or source_media is None
                         else SQLiteStorage._media_prefix(source_media, project)
                     )
 
@@ -4196,7 +4205,7 @@ class SQLiteStorage:
                         except sqlite3.OperationalError:
                             pass
 
-                    if target_media is not None:
+                    if target_media is not None and source_media is not None:
                         SQLiteStorage._relocate_media_dir(
                             source_media, target_media, keep_source=shared_media
                         )
@@ -5076,7 +5085,7 @@ class SQLiteStorage:
         SQLiteStorage._clear_pending(project, "traces", trace_ids)
 
     @staticmethod
-    def _clear_pending(project: str, table: str, ids: list[int]) -> None:
+    def _clear_pending(project: str, table: str, ids: list[int] | list[str]) -> None:
         if not ids:
             return
         db_path = SQLiteStorage.get_project_db_path(project)
@@ -5243,7 +5252,11 @@ class SQLiteStorage:
             digest = entry["digest"]
             size = int(entry["size"])
             size_bytes += size
-            canonical_entry = {"path": path, "digest": digest, "size": size}
+            canonical_entry: ManifestEntry = {
+                "path": path,
+                "digest": digest,
+                "size": size,
+            }
             if references.is_reference_entry(entry):
                 canonical_entry["ref"] = entry["ref"]
             canonical.append(canonical_entry)
@@ -5284,6 +5297,7 @@ class SQLiteStorage:
             VALUES (?, ?, ?, ?)""",
             (name, type, description, now),
         )
+        assert cursor.lastrowid is not None
         return int(cursor.lastrowid)
 
     @staticmethod
@@ -5358,6 +5372,7 @@ class SQLiteStorage:
                 now,
             ),
         )
+        assert cursor.lastrowid is not None
         return int(cursor.lastrowid), next_version, True
 
     @staticmethod
@@ -5709,6 +5724,7 @@ class SQLiteStorage:
                     _emit_nonfatal_warning(
                         f"Could not remove pruned artifact blob {digest}: {exc}"
                     )
+            assert record is not None
             return record
 
     @staticmethod

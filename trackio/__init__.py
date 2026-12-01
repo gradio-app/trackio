@@ -610,7 +610,7 @@ def init(
             )
             if utils.is_in_notebook() and embed:
                 utils.embed_url_in_notebook(server_base_url)
-        else:
+        elif space_id is not None:
             try:
                 if deploy.create_space_if_not_exists(
                     space_id,

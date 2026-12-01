@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from typing import cast
 
 from trackio.registry_bucket import BucketRegistryStorage
 from trackio.registry_storage import RegistryStorage, validate_registry_name
@@ -140,7 +141,7 @@ class Registry:
         self._storage.create_collection(
             self._name, name, artifact_type, description=description
         )
-        return self.collection(name)
+        return cast(Collection, self.collection(name))
 
     def collection(self, name: str) -> Collection | None:
         """Describe one collection.

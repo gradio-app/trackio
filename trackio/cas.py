@@ -85,7 +85,7 @@ def hash_file(path: Path) -> tuple[Sha256Digest, int]:
     return Sha256Digest(sha.hexdigest()), size
 
 
-def validate_logical_path(logical: str) -> str:
+def validate_logical_path(logical: object) -> str:
     """Validate a manifest logical path: relative, no `.`/`..` segments, no
     backslashes, no drive letters, non-empty. Returns the path unchanged.
     """
