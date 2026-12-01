@@ -78,11 +78,6 @@
       for (const m of g.direct) {
         if (!map.has(m)) map.set(m, computeMetricPlotData(systemData, xColumn, m, lim));
       }
-      for (const sub of Object.values(g.subgroups)) {
-        for (const m of sub) {
-          if (!map.has(m)) map.set(m, computeMetricPlotData(systemData, xColumn, m, lim));
-        }
-      }
     }
     return map;
   });
@@ -584,6 +579,11 @@
         <li><strong>NVIDIA GPU:</strong> <code>pip install trackio[gpu]</code> (requires <code>nvidia-ml-py</code>)</li>
         <li><strong>Apple Silicon:</strong> <code>pip install trackio[apple-gpu]</code> (requires <code>psutil</code>)</li>
       </ul>
+    </div>
+  {:else if groupNames.length === 0}
+    <div class="empty-state">
+      <h2>No system metrics match the filter</h2>
+      <p>Clear or change the Metric Filter in the sidebar to see system metrics.</p>
     </div>
   {:else}
     {#if showComparer}

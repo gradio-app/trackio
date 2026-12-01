@@ -41,7 +41,11 @@ export function processRunData(
     rows.forEach((r) => {
       if (r[xColumn] != null) {
         const v = r[xColumn];
-        r[xColumn] = v <= 0 ? Math.log10(Math.max(v, 0) + 1) : Math.log10(v);
+        if (xColumn === "time") {
+          r[xColumn] = Math.log10(Math.max(v, 0) + 1);
+        } else {
+          r[xColumn] = v <= 0 ? Math.log10(Math.max(v, 0) + 1) : Math.log10(v);
+        }
       }
     });
   }
