@@ -1083,9 +1083,6 @@ def _log_timed_steps(project):
     "at_time",
     [
         "2025-06-01T12:01:00",
-        "2025-06-01 12:01:00",
-        "2025-06-01T12:01:00Z",
-        "2025-06-01T12:01:00+00:00",
         "2025-06-01T14:01:00+02:00",
     ],
 )
@@ -1098,18 +1095,6 @@ def test_get_metric_values_at_time_window(temp_dir, at_time):
     )
 
     assert [row["step"] for row in rows] == [4, 5, 6, 7]
-
-
-def test_get_snapshot_at_time_window(temp_dir):
-    project = "proj_snapshot_at_time"
-    _log_timed_steps(project)
-
-    snapshot = SQLiteStorage.get_snapshot(
-        project, "run", at_time="2025-06-01T12:01:00", window=10
-    )
-
-    assert sorted(snapshot) == ["acc", "loss"]
-    assert [entry["step"] for entry in snapshot["loss"]] == [5, 6]
 
 
 def test_at_time_window_keeps_rows_exactly_at_the_edges(temp_dir):

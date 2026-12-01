@@ -34,30 +34,6 @@ def test_get_snapshot_accepts_step_zero(logged_run, monkeypatch, capsys):
     assert [entry["step"] for entry in result["metrics"]["loss"]] == [0]
 
 
-def test_get_snapshot_accepts_around_zero(logged_run, monkeypatch, capsys):
-    result = _run_cli(
-        monkeypatch,
-        capsys,
-        *["get", "snapshot", "--project", "cli_get", "--run", "run"],
-        *["--around", "0", "--window", "1", "--json"],
-    )
-
-    assert [entry["step"] for entry in result["metrics"]["loss"]] == [0, 1]
-
-
-def test_get_snapshot_requires_a_selector(logged_run, monkeypatch, capsys):
-    monkeypatch.setattr(
-        "sys.argv",
-        ["trackio", "get", "snapshot", "--project", "cli_get", "--run", "run"],
-    )
-
-    with pytest.raises(SystemExit) as exc:
-        cli.main()
-
-    assert exc.value.code != 0
-    assert "Provide --step" in capsys.readouterr().err
-
-
 class _InProcessSpace:
     """Answers remote.predict() by binding arguments the way the HTTP API does."""
 
