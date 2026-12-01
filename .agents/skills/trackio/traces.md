@@ -7,7 +7,8 @@ usage, and cost. Where metrics answer "how is training going", traces answer
 
 Use this reference when asked things like *"look at the traces and tell me what
 we can improve"*, *"why is the agent slow/expensive"*, *"what's failing in
-production"*, or *"where do the tokens go"*.
+production"*, or *"where do the tokens go"*. To log traces, see
+[logging_metrics.md](logging_metrics.md#logging-traces-media-and-tables).
 
 ## The funnel
 
@@ -34,7 +35,9 @@ messages are available, so latency/cost/tool analysis is not possible. Say so
 instead of guessing.
 
 Add `--space <space_id_or_url>` to every command below to analyze a deployed
-Space rather than local data.
+Space rather than local data. Trackio's MCP server has no trace or SQL tools, so
+this analysis needs the CLI (or the dashboard's HTTP `POST /api/get_traces` and
+`POST /api/query_project` endpoints).
 
 ### Step 2: Rollup — one command for the whole shape
 

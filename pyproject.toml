@@ -74,6 +74,9 @@ core-metadata-version = "2.4"
 packages = ["trackio"]
 artifacts = ["trackio/frontend/dist/**", "trackio/frontend_templates/**"]
 
+[tool.hatch.build.targets.wheel.force-include]
+".agents/skills/trackio" = "trackio/_skill"
+
 [tool.hatch.version]
 path = "trackio/package.json"
 pattern = ".*\"version\":\\s*\"(?P<version>[^\"]+)\""
