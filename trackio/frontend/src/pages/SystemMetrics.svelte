@@ -14,6 +14,7 @@
     groupMetricsByPrefix,
     computeMetricPlotData,
     downsample,
+    processRunData,
     logsHaveNewData,
   } from "../lib/dataProcessing.js";
   import { buildColorMap } from "../lib/stores.js";
@@ -22,7 +23,7 @@
     project = null,
     selectedRuns = [],
     allRuns = [],
-    smoothing = 5,
+    smoothing = 10,
     appBootstrapReady = false,
     realtimeEnabled = true,
     availableDevices = $bindable([]),
@@ -161,23 +162,18 @@
       const logs = rawDataCache.get(runKey);
       if (!logs || logs.length === 0) continue;
 
-      const firstTs = new Date(logs[0].timestamp).getTime();
-      logs.forEach((row) => {
-        const timeSeconds = (new Date(row.timestamp).getTime() - firstTs) / 1000;
-        Object.keys(row).forEach((k) => {
-          if (typeof row[k] === "number" && k !== "step" && k !== "time") {
-            allMetrics.add(k);
-          }
-        });
-        allRows.push({
-          ...row,
-          time: timeSeconds,
-          run: run.name,
-          run_id: runKey,
-          series_key: runKey,
-          data_type: "original",
-        });
-      });
+      const result = processRunData(logs, run, smoothing, "time", false, false);
+      if (!result) continue;
+      for (const row of result.rows) {
+        if (row.data_type === "original") {
+          Object.keys(row).forEach((k) => {
+            if (typeof row[k] === "number" && k !== "step" && k !== "time") {
+              allMetrics.add(k);
+            }
+          });
+        }
+        allRows.push(row);
+      }
     }
 
     metricNames = Array.from(allMetrics).sort();

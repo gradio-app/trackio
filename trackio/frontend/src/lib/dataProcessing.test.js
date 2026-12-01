@@ -106,3 +106,51 @@ describe("processRunData smoothing", () => {
     }
   });
 });
+
+describe("system metrics smoothing", () => {
+  const logs = Array.from({ length: 20 }, (_, i) => ({
+    timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+    "cpu/utilization": i % 2 === 0 ? 0 : 100,
+    ...(i % 2 === 0 ? { "gpu/0/utilization": i } : {}),
+  }));
+  const run = { id: "run-id", name: "run-name" };
+
+  test("adds a smoothed series on the time axis for timestamp-only logs", () => {
+    const { rows, xColumn } = processRunData(logs, run, 10, "time", false, false);
+    expect(xColumn).toBe("time");
+
+    const { data, yExtent } = computeMetricPlotData(
+      rows,
+      "time",
+      "cpu/utilization",
+      null,
+    );
+    const originals = data.filter((r) => r.data_type === "original");
+    const smoothed = data.filter((r) => r.data_type === "smoothed");
+    expect(originals.length).toBe(20);
+    expect(smoothed.length).toBe(20);
+    expect(smoothed.map((r) => r.time)).toEqual(originals.map((r) => r.time));
+    expect(smoothed.every((r) => r.series_key === "run-id")).toBe(true);
+    expect(yExtent).toEqual([0, 100]);
+    const mid = smoothed[10]["cpu/utilization"];
+    expect(mid).toBeGreaterThan(40);
+    expect(mid).toBeLessThan(60);
+  });
+
+  test("smooths sparse device metrics only where they were logged", () => {
+    const { rows } = processRunData(logs, run, 10, "time", false, false);
+    const { data } = computeMetricPlotData(
+      rows,
+      "time",
+      "gpu/0/utilization",
+      null,
+    );
+    expect(data.filter((r) => r.data_type === "smoothed").length).toBe(10);
+  });
+
+  test("zero smoothing leaves only the original series", () => {
+    const { rows } = processRunData(logs, run, 0, "time", false, false);
+    expect(rows.length).toBe(20);
+    expect(rows.every((r) => r.data_type === "original")).toBe(true);
+  });
+});
