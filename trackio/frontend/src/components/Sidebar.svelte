@@ -458,12 +458,10 @@
               label="Show section headers"
               bind:checked={showHeaders}
             />
-            {#if currentPage === "metrics"}
-              <GradioCheckbox
-                label="Show run comparer"
-                bind:checked={showComparer}
-              />
-            {/if}
+            <GradioCheckbox
+              label="Show run comparer"
+              bind:checked={showComparer}
+            />
           </div>
 
           <div class="section">
@@ -476,17 +474,15 @@
             />
           </div>
 
-          {#if currentPage === "metrics"}
-            <div class="section">
-              <Dropdown
-                label="Plots per row"
-                info="Auto fits plots to the available width, up to 4 per row."
-                choices={PANELS_PER_ROW_CHOICES}
-                bind:value={panelsPerRow}
-                filterable={false}
-              />
-            </div>
-          {/if}
+          <div class="section">
+            <Dropdown
+              label="Plots per row"
+              info="Auto fits plots to the available width, up to 4 per row."
+              choices={PANELS_PER_ROW_CHOICES}
+              bind:value={panelsPerRow}
+              filterable={false}
+            />
+          </div>
 
           <div class="section">
             <Dropdown

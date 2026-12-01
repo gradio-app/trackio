@@ -3,6 +3,7 @@
   import LinePlot from "../components/LinePlot.svelte";
   import Accordion from "../components/Accordion.svelte";
   import LoadingTrackio from "../components/LoadingTrackio.svelte";
+  import RunComparer from "../components/RunComparer.svelte";
   import { getSystemLogs, getSystemLogsBatch } from "../lib/api.js";
   import {
     createPollingTask,
@@ -18,12 +19,20 @@
     logsHaveNewData,
   } from "../lib/dataProcessing.js";
   import { buildColorMap } from "../lib/stores.js";
+  import {
+    AUTO_PANELS_PER_ROW,
+    getPlotColumns,
+    isAutoPanels,
+  } from "../lib/plotLayout.js";
 
   let {
     project = null,
     selectedRuns = [],
     allRuns = [],
+    runConfigs = {},
     smoothing = 10,
+    panelsPerRow = AUTO_PANELS_PER_ROW,
+    showComparer = false,
     appBootstrapReady = false,
     realtimeEnabled = true,
     availableDevices = $bindable([]),
@@ -45,6 +54,8 @@
   const refreshTask = createPollingTask();
 
   let runColorMap = $derived(buildColorMap(allRuns.length ? allRuns : selectedRuns));
+
+  let autoLayout = $derived(isAutoPanels(panelsPerRow));
 
   let metricGroups = $derived(groupMetricsByPrefix(metricNames));
   let groupNames = $derived(Object.keys(metricGroups));
@@ -547,6 +558,9 @@
       </ul>
     </div>
   {:else}
+    {#if showComparer}
+      <RunComparer runs={selectedRuns} {runConfigs} colorMap={runColorMap} />
+    {/if}
     {#each groupNames as groupName}
       {@const group = metricGroups[groupName]}
       {@const directKey = `sys:${groupName}`}
@@ -556,7 +570,11 @@
       {@const orderedComparisons = getOrderedMetrics(compareKey, Object.keys(comparisonMetrics))}
       <Accordion label={groupName} open={true}>
         {#if orderedDirect.length > 0}
-          <div class="plot-grid">
+          <div
+            class="plot-grid"
+            class:auto={autoLayout}
+            style="--cols: {getPlotColumns(panelsPerRow, orderedDirect.length)}"
+          >
             {#each orderedDirect as metric, i}
               {@const plotResult = plotDataByMetric.get(metric) ?? { data: [], yExtent: undefined }}
               {@const plotData = plotResult.data}
@@ -586,7 +604,11 @@
 
         {#if orderedComparisons.length > 0}
           <div class="subgroup-list">
-            <div class="plot-grid">
+            <div
+              class="plot-grid"
+              class:auto={autoLayout}
+              style="--cols: {getPlotColumns(panelsPerRow, orderedComparisons.length)}"
+            >
               {#each orderedComparisons as metricName, i}
                 {@const plotKey = `sys:${groupName}:compare:${metricName}`}
                 {@const plotResult = comparisonPlotsByKey.get(plotKey) ?? { data: [], yExtent: undefined }}
@@ -632,9 +654,32 @@
     min-height: 0;
   }
   .plot-grid {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px;
+    --plot-gap: 16px;
+    --plot-min-width: 300px;
+    --plot-max-cols: 4;
+    display: grid;
+    grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr));
+    gap: var(--plot-gap);
+  }
+  .plot-grid.auto {
+    grid-template-columns: repeat(
+      auto-fill,
+      minmax(
+        min(
+          100%,
+          max(
+            var(--plot-min-width),
+            (100% - (var(--plot-max-cols) - 1) * var(--plot-gap)) /
+              var(--plot-max-cols) - 0.01px
+          )
+        ),
+        1fr
+      )
+    );
+  }
+  .plot-grid :global(.plot-container) {
+    min-width: 0;
+    width: 100%;
   }
   .subgroup-list {
     margin-top: 16px;

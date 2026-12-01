@@ -720,7 +720,10 @@
           project={selectedProject}
           selectedRuns={selectedRunRecords}
           allRuns={runs}
+          {runConfigs}
           {smoothing}
+          {panelsPerRow}
+          {showComparer}
           {appBootstrapReady}
           {realtimeEnabled}
           bind:availableDevices={availableSystemDevices}
