@@ -15,6 +15,7 @@
     groupMetricsByPrefix,
     computeMetricPlotData,
     downsample,
+    filterMetricsByRegex,
     processRunData,
     logsHaveNewData,
   } from "../lib/dataProcessing.js";
@@ -33,6 +34,11 @@
     smoothing = 10,
     panelsPerRow = AUTO_PANELS_PER_ROW,
     showComparer = false,
+    showHeaders = true,
+    xAxis = "time",
+    logScaleX = false,
+    logScaleY = false,
+    metricFilter = "",
     appBootstrapReady = false,
     realtimeEnabled = true,
     availableDevices = $bindable([]),
@@ -42,6 +48,7 @@
   let systemData = $state([]);
   let metricNames = $state([]);
   let xLim = $state(null);
+  let xColumn = $state("time");
   let hasLoaded = $state(false);
   let loadError = $state(null);
   let batchEndpointAvailable = true;
@@ -57,7 +64,12 @@
 
   let autoLayout = $derived(isAutoPanels(panelsPerRow));
 
-  let metricGroups = $derived(groupMetricsByPrefix(metricNames));
+  let allMetricGroups = $derived(groupMetricsByPrefix(metricNames));
+  let metricGroups = $derived(
+    groupMetricsByPrefix(
+      metricFilter ? filterMetricsByRegex(metricNames, metricFilter) : metricNames,
+    ),
+  );
   let groupNames = $derived(Object.keys(metricGroups));
 
   let plotDataByMetric = $derived.by(() => {
@@ -65,11 +77,11 @@
     const lim = xLim;
     for (const g of Object.values(metricGroups)) {
       for (const m of g.direct) {
-        if (!map.has(m)) map.set(m, computeMetricPlotData(systemData, "time", m, lim));
+        if (!map.has(m)) map.set(m, computeMetricPlotData(systemData, xColumn, m, lim));
       }
       for (const sub of Object.values(g.subgroups)) {
         for (const m of sub) {
-          if (!map.has(m)) map.set(m, computeMetricPlotData(systemData, "time", m, lim));
+          if (!map.has(m)) map.set(m, computeMetricPlotData(systemData, xColumn, m, lim));
         }
       }
     }
@@ -78,7 +90,7 @@
 
   let availableIndexedDevices = $derived.by(() => {
     const devices = [];
-    for (const [groupName, group] of Object.entries(metricGroups)) {
+    for (const [groupName, group] of Object.entries(allMetricGroups)) {
       for (const subName of sortSubgroupNames(Object.keys(group.subgroups))) {
         devices.push(formatIndexedSourceLabel(groupName, subName));
       }
@@ -100,7 +112,7 @@
     for (const [groupName, comparisonMetrics] of comparisonMetricsByGroup.entries()) {
       for (const [metricName, metrics] of Object.entries(comparisonMetrics)) {
         const key = `sys:${groupName}:compare:${metricName}`;
-        map.set(key, computeComparisonPlotData(systemData, "time", metrics, lim));
+        map.set(key, computeComparisonPlotData(systemData, xColumn, metrics, lim));
       }
     }
     return map;
@@ -167,14 +179,23 @@
 
     const allRows = [];
     const allMetrics = new Set();
+    let nextXColumn = xAxis === "step" ? "step" : "time";
 
     for (const run of selectedRuns) {
       const runKey = run.id ?? run.name;
       const logs = rawDataCache.get(runKey);
       if (!logs || logs.length === 0) continue;
 
-      const result = processRunData(logs, run, smoothing, "time", false, false);
+      const result = processRunData(
+        logs,
+        run,
+        smoothing,
+        xAxis === "step" ? "step" : "time",
+        logScaleX,
+        logScaleY,
+      );
       if (!result) continue;
+      nextXColumn = result.xColumn;
       for (const row of result.rows) {
         if (row.data_type === "original") {
           Object.keys(row).forEach((k) => {
@@ -188,6 +209,7 @@
     }
 
     metricNames = Array.from(allMetrics).sort();
+    xColumn = nextXColumn;
     systemData = allRows;
   }
 
@@ -333,7 +355,16 @@
   });
 
   $effect(() => {
+    xAxis;
+    logScaleX;
+    xLim = null;
+  });
+
+  $effect(() => {
     smoothing;
+    xAxis;
+    logScaleX;
+    logScaleY;
     if (hasLoaded) {
       processFromCache();
     }
@@ -568,7 +599,7 @@
       {@const orderedDirect = getOrderedMetrics(directKey, group.direct)}
       {@const comparisonMetrics = comparisonMetricsByGroup.get(groupName) ?? {}}
       {@const orderedComparisons = getOrderedMetrics(compareKey, Object.keys(comparisonMetrics))}
-      <Accordion label={groupName} open={true}>
+      <Accordion label={groupName} open={true} hidden={!showHeaders}>
         {#if orderedDirect.length > 0}
           <div
             class="plot-grid"
@@ -582,9 +613,9 @@
               {#if plotData.length > 0}
                 <LinePlot
                   data={plotData}
-                  x="time"
+                  x={xColumn}
                   y={metric}
-                  title={metricTitle(metric, 1)}
+                  title={metricTitle(metric, showHeaders ? 1 : 0)}
                   colorMap={runColorMap}
                   colorField="series_key"
                   colorDisplayField="run"
@@ -617,10 +648,12 @@
                 {#if plotData.length > 0}
                   <LinePlot
                     data={plotData}
-                    x="time"
+                    x={xColumn}
                     y="value"
                     yLabel={metricTitleFromName(metricName)}
-                    title={metricTitleFromName(metricName)}
+                    title={metricTitleFromName(
+                      showHeaders ? metricName : `${groupName}/${metricName}`,
+                    )}
                     colorField="series_key"
                     colorDisplayField="run"
                     colorLabel="Run"

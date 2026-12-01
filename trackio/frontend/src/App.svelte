@@ -724,6 +724,11 @@
           {smoothing}
           {panelsPerRow}
           {showComparer}
+          {showHeaders}
+          {xAxis}
+          {logScaleX}
+          {logScaleY}
+          {metricFilter}
           {appBootstrapReady}
           {realtimeEnabled}
           bind:availableDevices={availableSystemDevices}
