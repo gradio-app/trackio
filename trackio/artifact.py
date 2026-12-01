@@ -218,7 +218,7 @@ class Artifact:
         `digest` — a sha256 for local/LFS references, the provider's opaque ETag
         for HTTP or object-store references, or the URI itself when no checksum
         is available. Returns a fresh copy on each access."""
-        return None if self._manifest is None else [dict(e) for e in self._manifest]
+        return None if self._manifest is None else [e.copy() for e in self._manifest]
 
     @property
     def manifest_digest(self) -> Sha256Digest | None:
@@ -489,7 +489,7 @@ class Artifact:
         self._project = project
         self._version = version
         self._aliases = tuple(aliases)
-        self._manifest = [dict(e) for e in manifest]
+        self._manifest = [e.copy() for e in manifest]
         self._manifest_digest = manifest_digest
         self._size = size_bytes
         self._logged = True
@@ -639,7 +639,12 @@ class Artifact:
         records for this artifact. A registry-linked artifact links its
         source version directly, so links never chain."""
         if self.is_link:
+            assert self._source_project is not None
+            assert self._source_artifact is not None
+            assert self._source_version is not None
             return self._source_project, self._source_artifact, self._source_version
+        assert self._project is not None
+        assert self._version is not None
         return self._project, self._name, self._version
 
     def _link_version(

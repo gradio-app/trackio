@@ -958,7 +958,7 @@ def _write_normalized_trace(
         normalized["source_mtime_ns"] = source_stat.st_mtime_ns
     output_dir = _trace_output_dir(proj, session_id)
     output_dir.mkdir(parents=True, exist_ok=True)
-    chunks = []
+    chunks: list[dict[str, Any]] = []
     events = normalized.pop("events")
     for offset in range(0, len(events), TRACE_CHUNK_SIZE):
         part = events[offset : offset + TRACE_CHUNK_SIZE]
@@ -1148,7 +1148,7 @@ def _workspace_manifest(
         for item in imported.get("files") or []
         if isinstance(item, dict) and item.get("path")
     }
-    files_by_path = dict(imported_files)
+    files_by_path: dict[str, dict[str, Any]] = dict(imported_files)
     metadata = _read_json(proj / "metadata.json", {})
     for tracked in metadata.get("local_path_artifacts") or []:
         try:
@@ -1551,7 +1551,7 @@ def sync_workspace_bucket(
         )
         if getattr(item, "type", None) == "file" and getattr(item, "path", None)
     }
-    additions = [
+    additions: list[tuple[str | Path | bytes, str]] = [
         (local, remote_path)
         for remote_path, local in desired.items()
         if remote_path not in remote

@@ -58,7 +58,7 @@ _NUMERIC_RE = re.compile(r"\d+(?:\.\d+)?")
 _UNSAFE_ID_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 
 
-def parse_time(value: str | int | float | None) -> datetime | None:
+def parse_time(value: str | int | float | datetime | None) -> datetime | None:
     """Parse an ISO-8601 string or an epoch number (seconds or milliseconds)."""
     if value in (None, ""):
         return None
@@ -78,7 +78,7 @@ def parse_time(value: str | int | float | None) -> datetime | None:
         return None
 
 
-def iso_z(value: str | int | float | None) -> str | None:
+def iso_z(value: str | int | float | datetime | None) -> str | None:
     """An ISO-8601 UTC timestamp with the `Z` suffix Pi sessions use."""
     parsed = parse_time(value)
     if parsed is None:

@@ -51,9 +51,9 @@ class Run:
 class Runs:
     def __init__(self, project: str):
         self.project = project
-        self._runs = None
+        self._runs: list[Run] | None = None
 
-    def _load_runs(self):
+    def _load_runs(self) -> list[Run]:
         if self._runs is None:
             records = SQLiteStorage.get_run_records(self.project)
             self._runs = [
@@ -64,22 +64,19 @@ class Runs:
                 )
                 for record in records
             ]
+        return self._runs
 
     def __iter__(self) -> Iterator[Run]:
-        self._load_runs()
-        return iter(self._runs)
+        return iter(self._load_runs())
 
     def __getitem__(self, index: int) -> Run:
-        self._load_runs()
-        return self._runs[index]
+        return self._load_runs()[index]
 
     def __len__(self) -> int:
-        self._load_runs()
-        return len(self._runs)
+        return len(self._load_runs())
 
     def __repr__(self) -> str:
-        self._load_runs()
-        return f"<Runs project={self.project} count={len(self._runs)}>"
+        return f"<Runs project={self.project} count={len(self._load_runs())}>"
 
 
 class Api:

@@ -26,7 +26,7 @@ def upload_logbook_path_artifacts_to_bucket(
     """Uploads local files referenced by path-artifact cells, preserving their
     relative path under a stable bucket prefix. Returns the relative paths that
     were actually uploaded (missing files are skipped)."""
-    additions: list[tuple[str, str]] = []
+    additions: list[tuple[str | Path | bytes, str]] = []
     uploaded: list[str] = []
     for entry in entries:
         local_path = Path(entry["abs_path"])
@@ -76,7 +76,9 @@ def upload_project_to_bucket(project: str, bucket_id: str) -> None:
     ) as conn:
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
-    files_to_add = [(str(db_path), f"trackio/{db_path.name}")]
+    files_to_add: list[tuple[str | Path | bytes, str]] = [
+        (str(db_path), f"trackio/{db_path.name}")
+    ]
 
     media_dir = project_media_dir(project)
     if media_dir.exists():
@@ -143,7 +145,7 @@ def _export_and_upload_static(
             project, output_dir, db_path_override=db_path
         )
 
-        files_to_add = []
+        files_to_add: list[tuple[str | Path | bytes, str]] = []
         for f in output_dir.rglob("*"):
             if f.is_file():
                 rel = f.relative_to(output_dir)

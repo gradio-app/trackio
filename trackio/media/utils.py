@@ -47,7 +47,7 @@ def get_project_media_path(
     if step is not None and run is None:
         raise ValueError("Uploading files at a specific step requires a run")
 
-    parts = [run] if run else ["files"]
+    parts: list[str | Path] = [run] if run else ["files"]
     if run and step is not None:
         parts.append(str(step))
     elif not run and relative_path:

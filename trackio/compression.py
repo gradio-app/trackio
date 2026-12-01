@@ -156,6 +156,7 @@ class _BrotliResponder(_CompressionResponder):
 
     def __init__(self, app: ASGIApp, minimum_size: int, quality: int) -> None:
         super().__init__(app, minimum_size)
+        assert brotli is not None
         self.compressor = brotli.Compressor(quality=quality)
 
     def apply_compression(self, body: bytes, *, more_body: bool) -> bytes:

@@ -34,7 +34,13 @@ from trackio.remote_client import RemoteClient, handle_file, is_transient_remote
 from trackio.sqlite_storage import SQLiteStorage
 from trackio.table import Table
 from trackio.trace import Trace
-from trackio.typehints import AlertEntry, LogEntry, SystemLogEntry, UploadEntry
+from trackio.typehints import (
+    AlertEntry,
+    LogEntry,
+    Sha256Digest,
+    SystemLogEntry,
+    UploadEntry,
+)
 from trackio.utils import MEDIA_DIR, _emit_nonfatal_warning, _get_default_namespace
 
 BATCH_SEND_INTERVAL = 0.5
@@ -773,6 +779,7 @@ class Run:
 
     def _send_pending_uploads_to_server(self, buffered: dict) -> None:
         """Group buffered pending_uploads by kind and POST to the right endpoints."""
+        assert self._client is not None
         replay_pending_uploads(
             buffered,
             self.project,
@@ -783,6 +790,7 @@ class Run:
 
     def _flush_local_buffer(self) -> bool:
         try:
+            assert self._client is not None
             buffered_logs = SQLiteStorage.get_pending_logs(
                 self.project, space_id=self._remote_storage_key
             )
@@ -950,6 +958,7 @@ class Run:
         )
         if not pending:
             return
+        assert self._bucket_id is not None
         classified = classify_pending_uploads(pending)
         missing = classified["missing"]
         if missing["ids"]:
@@ -982,6 +991,7 @@ class Run:
         bucket rather than replayed to the Space.
         """
         try:
+            assert self._bucket_id is not None
             pending = SQLiteStorage.get_pending_logs(
                 self.project, space_id=self._remote_storage_key
             )
@@ -1006,7 +1016,8 @@ class Run:
             if entries:
                 records = [fragments.system_metric_record(entry) for entry in entries]
                 self._fragment_writer.write_to_bucket(records, self._bucket_id)
-                self._spilled_system_ids.update(pending_sys["ids"])
+                if pending_sys:
+                    self._spilled_system_ids.update(pending_sys["ids"])
 
             self._flush_pending_uploads_to_bucket()
         except Exception as e:
@@ -1132,6 +1143,7 @@ class Run:
                             verbose=False,
                         )
                     else:
+                        assert self.url is not None
                         client = RemoteClient(
                             self.url,
                             hf_token=huggingface_hub.utils.get_token(),
@@ -1381,6 +1393,7 @@ class Run:
                 time.sleep(ARTIFACT_LOG_RETRY_BACKOFFS[attempt - 1])
             try:
                 with self._client_lock:
+                    assert self._client is not None
                     record = self._client.predict(api_name="/artifact_log", **kwargs)
             except Exception as e:
                 if attempt == attempts - 1 or not is_transient_remote_error(e):
@@ -1420,6 +1433,7 @@ class Run:
                         f"{upgrade_hint} Then re-log this artifact."
                     )
                 return record
+        raise AssertionError("unreachable")
 
     def log_artifact(
         self,
@@ -1474,6 +1488,7 @@ class Run:
             )
         else:
             self._wait_for_client_ready()
+            assert self._client is not None
 
             file_entries = [e for e in manifest if not references.is_reference_entry(e)]
             digests = [e["digest"] for e in file_entries]
@@ -1491,8 +1506,8 @@ class Run:
                 space_id=self._remote_storage_key,
                 blobs=[
                     (
-                        entry["digest"],
-                        str(cas.blob_path(self.project, entry["digest"])),
+                        Sha256Digest(entry["digest"]),
+                        str(cas.blob_path(self.project, Sha256Digest(entry["digest"]))),
                     )
                     for entry in file_entries
                     if entry["digest"] not in present
@@ -1602,6 +1617,7 @@ class Run:
             )
         else:
             self._wait_for_client_ready()
+            assert self._client is not None
             with self._client_lock:
                 record = self._client.predict(
                     api_name="/get_artifact_manifest",
@@ -1640,6 +1656,7 @@ class Run:
                 )
             else:
                 with self._client_lock:
+                    assert self._client is not None
                     self._client.predict(
                         api_name="/log_artifact_use",
                         project=project,

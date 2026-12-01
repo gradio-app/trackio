@@ -115,7 +115,7 @@ def launch_trackio_dashboard(
     mcp_server: bool = False,
     ssl_verify: bool = True,
     quiet: bool = False,
-) -> tuple[str | None, str | None, str | None, Any]:
+) -> tuple[str, str | None, str, Any]:
     is_colab = colab_check()
     is_hosted_nb = is_hosted_notebook()
     space_id = os.getenv("SPACE_ID")

@@ -4,9 +4,17 @@ import re
 import secrets
 import time
 import warnings
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    SupportsFloat,
+    SupportsIndex,
+    TypedDict,
+    overload,
+)
 from urllib.parse import quote, urlencode
 
 import huggingface_hub
@@ -20,6 +28,11 @@ if TYPE_CHECKING:
 RESERVED_KEYS = ["project", "run", "timestamp", "step", "time", "metrics"]
 
 TRACKIO_LOGO_DIR = Path(__file__).parent / "assets"
+
+
+class _MetricGroup(TypedDict):
+    direct_metrics: list[str]
+    subgroups: dict[str, list[str]]
 
 
 def _emit_nonfatal_warning(message: str, *args, **kwargs) -> None:
@@ -82,7 +95,7 @@ def order_metrics_by_plot_preference(metrics: list[str]) -> tuple[list[str], dic
             item.strip() for item in plot_order_env.split(",") if item.strip()
         ]
 
-    def get_metric_priority(metric: str) -> tuple[int, int, str]:
+    def get_metric_priority(metric: str) -> tuple[float, float, str]:
         if not plot_order:
             return (float("inf"), float("inf"), metric)
 
@@ -108,7 +121,7 @@ def order_metrics_by_plot_preference(metrics: list[str]) -> tuple[list[str], dic
 
         return (group_priority, within_group_priority, metric)
 
-    result = {}
+    result: dict[str, _MetricGroup] = {}
     for metric in metrics:
         if "/" not in metric:
             if "charts" not in result:
@@ -135,7 +148,7 @@ def order_metrics_by_plot_preference(metrics: list[str]) -> tuple[list[str], dic
     if "charts" in result and not result["charts"]["direct_metrics"]:
         del result["charts"]
 
-    def get_group_priority(group_name: str) -> tuple[int, str]:
+    def get_group_priority(group_name: str) -> tuple[float, str]:
         if not plot_order:
             return (float("inf"), group_name)
 
@@ -196,8 +209,9 @@ def parse_trackio_server_url(url: str) -> tuple[str, str | None]:
 
 
 def _get_trackio_dir() -> Path:
-    if os.environ.get("TRACKIO_DIR"):
-        return Path(os.environ.get("TRACKIO_DIR"))
+    trackio_dir = os.environ.get("TRACKIO_DIR")
+    if trackio_dir:
+        return Path(trackio_dir)
     return Path(HF_HOME) / "trackio"
 
 
@@ -631,7 +645,7 @@ def block_main_thread_until_keyboard_interrupt():
         print("Keyboard interruption in main thread... closing dashboard.")
 
 
-def simplify_column_names(columns: list[str]) -> dict[str, str]:
+def simplify_column_names(columns: Sequence[str]) -> dict[str, str]:
     """
     Simplifies column names to first 10 alphanumeric or "/" characters with unique suffixes.
 
@@ -683,6 +697,30 @@ def print_write_token_instructions(full_url: str) -> None:
         "* Only share this write_token with trusted users, as it allows them to write logs, "
         "rename/delete runs, and connect MCP tools."
     )
+
+
+@overload
+def preprocess_space_and_dataset_ids(
+    space_id: str,
+    dataset_id: None,
+    bucket_id: str | None = None,
+) -> tuple[str, None, str]: ...
+
+
+@overload
+def preprocess_space_and_dataset_ids(
+    space_id: str,
+    dataset_id: str | None,
+    bucket_id: str | None = None,
+) -> tuple[str, str | None, str | None]: ...
+
+
+@overload
+def preprocess_space_and_dataset_ids(
+    space_id: str | None,
+    dataset_id: str | None,
+    bucket_id: str | None = None,
+) -> tuple[str | None, str | None, str | None]: ...
 
 
 def preprocess_space_and_dataset_ids(
@@ -796,6 +834,8 @@ def is_missing_value(value: object) -> bool:
         return True
     if isinstance(value, str):
         return False
+    if not isinstance(value, (SupportsFloat, SupportsIndex)):
+        return False
     try:
         return bool(math.isnan(value))
     except (TypeError, ValueError):
@@ -805,9 +845,10 @@ def is_missing_value(value: object) -> bool:
 def _to_records_with_columns(
     data: object,
 ) -> tuple[list[dict[str, Any]], list[str], Any]:
-    if hasattr(data, "to_dict"):
+    to_dict = getattr(data, "to_dict", None)
+    if callable(to_dict):
         try:
-            records = data.to_dict(orient="records")
+            records = to_dict(orient="records")
         except Exception:
             pass
         else:
@@ -865,7 +906,7 @@ def downsample(
     columns_to_keep = [x, y]
     if color is not None and any(color in row for row in rows):
         columns_to_keep.append(color)
-    filtered_rows = [
+    filtered_rows: list[dict[str, Any]] = [
         {column: row.get(column) for column in columns_to_keep} for row in rows
     ]
 
@@ -1055,10 +1096,11 @@ def group_metrics_by_prefix(metrics: list[str]) -> dict[str, list[str]]:
 
 def get_sync_status(scheduler: "CommitScheduler | DummyCommitScheduler") -> int | None:
     """Get the sync status from the CommitScheduler in an integer number of minutes, or None if not synced yet."""
-    if getattr(
+    last_push_time = getattr(
         scheduler, "last_push_time", None
-    ):  # DummyCommitScheduler doesn't have last_push_time
-        time_diff = time.time() - scheduler.last_push_time
+    )  # DummyCommitScheduler doesn't have last_push_time
+    if last_push_time:
+        time_diff = time.time() - last_push_time
         return int(time_diff / 60)
     else:
         return None
@@ -1067,7 +1109,7 @@ def get_sync_status(scheduler: "CommitScheduler | DummyCommitScheduler") -> int 
 def generate_share_url(
     project: str,
     metrics: str,
-    selected_runs: list = None,
+    selected_runs: list[str] | None = None,
     hide_headers: bool = False,
 ) -> str:
     """Generate the shareable Space URL based on current settings."""
@@ -1098,7 +1140,7 @@ def generate_share_url(
 def generate_embed_code(
     project: str,
     metrics: str,
-    selected_runs: list = None,
+    selected_runs: list[str] | None = None,
     hide_headers: bool = False,
 ) -> str:
     """Generate the embed iframe code based on current settings."""

@@ -59,13 +59,16 @@ class AlertEntry(TypedDict, total=False):
     alert_id: str | None
 
 
-class UploadEntry(TypedDict):
+class _UploadEntryBase(TypedDict):
     project: str
     run: str | None
-    run_id: str | None
     step: int | None
     relative_path: str | None
     uploaded_file: FileData
+
+
+class UploadEntry(_UploadEntryBase, total=False):
+    run_id: str | None
 
 
 class ArtifactBlobUploadEntry(TypedDict):

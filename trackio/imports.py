@@ -223,7 +223,7 @@ def import_tf_events(
         raise ValueError(f"No TensorFlow events data found in {path}")
 
     total_imported = 0
-    imported_runs = []
+    imported_runs: list[str] = []
 
     # Group by dir_name to create separate runs
     for dir_name, group_df in df.groupby("dir_name"):
@@ -278,7 +278,7 @@ def import_tf_events(
                 )
 
                 total_imported += len(metrics_list)
-                imported_runs.append(run_name)
+                imported_runs.append(str(run_name))
 
                 print(
                     f"* Imported {len(metrics_list)} scalar events from directory '{dir_name}' as run '{run_name}'"

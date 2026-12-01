@@ -341,7 +341,9 @@ def import_inbox_from_bucket(bucket_id: str) -> int:
     return imported
 
 
-def _add_files_to_bucket(bucket_id: str, additions: list[tuple[str, str]]) -> None:
+def _add_files_to_bucket(
+    bucket_id: str, additions: list[tuple[str | Path | bytes, str]]
+) -> None:
     if additions:
         huggingface_hub.batch_bucket_files(
             bucket_id,

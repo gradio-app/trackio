@@ -5,6 +5,7 @@ import re
 import shutil
 import sys
 from pathlib import Path
+from typing import TypedDict
 
 import huggingface_hub
 from huggingface_hub.utils import get_session
@@ -51,6 +52,12 @@ from trackio.registry_storage import parse_collection_target
 from trackio.remote_client import RemoteClient
 from trackio.server import get_project_summary, get_run_summary
 from trackio.sqlite_storage import SQLiteStorage
+
+
+class _PreviewOpts(TypedDict):
+    head: int
+    tail: int
+    raw_limit: int
 
 
 def _get_space(args):
@@ -2848,7 +2855,7 @@ def _handle_logbook(args):
         elif action == "read":
             source, view = lb.split_read_view(args.path)
             proj = lb.resolve_read_source(source)
-            preview_opts = {
+            preview_opts: _PreviewOpts = {
                 "head": lb.DEFAULT_HEAD
                 if getattr(args, "head", None) is None
                 else args.head,
