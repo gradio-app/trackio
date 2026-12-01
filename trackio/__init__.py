@@ -137,9 +137,31 @@ _spaces_created_this_session: set[str] = set()
 _projects_notified_auto_log_hw: set[str] = set()
 
 
+_active_runs: list[Run] = []
+_active_runs_lock = threading.Lock()
+
+
+def _register_active_run(run: Run) -> None:
+    """
+    Remembers a run until it is finished, so the exit hook can still find it
+    when `init()` ran in another thread or inside `asyncio.run()`, where the
+    `current_run` context variable is no longer visible at exit.
+    """
+    with _active_runs_lock:
+        _active_runs[:] = [r for r in _active_runs if not r._stop_flag.is_set()]
+        _active_runs.append(run)
+
+
 def _cleanup_current_run():
-    run = context_vars.current_run.get()
-    if run is not None:
+    with _active_runs_lock:
+        runs = list(_active_runs)
+        _active_runs.clear()
+    current = context_vars.current_run.get()
+    if current is not None and all(current is not run for run in runs):
+        runs.append(current)
+    for run in runs:
+        if run._stop_flag.is_set():
+            continue
         try:
             run.finish()
         except Exception:
@@ -249,6 +271,45 @@ def _safe_get_latest_run_for_init(
     except Exception as e:
         _emit_nonfatal_warning(
             f"trackio.init() could not inspect existing runs for project '{project}': {e}. Continuing without resume metadata."
+        )
+        return None
+
+
+def _safe_get_config_for_init(
+    project: str,
+    run_name: str,
+    run_id: str | None,
+    space_id: str | None,
+    server_base_url: str | None,
+    resumed: bool,
+    remote_client: RemoteClient | None = None,
+) -> dict | None:
+    if not resumed:
+        return None
+    if (
+        space_id is not None or server_base_url is not None
+    ) and remote_client is not None:
+        source = space_id or server_base_url
+        try:
+            configs = remote_client.predict(
+                project=project, api_name="/get_run_configs"
+            )
+            if not isinstance(configs, dict):
+                return None
+            config = configs.get(run_id) if run_id is not None else None
+            if config is None:
+                config = configs.get(run_name)
+            return config if isinstance(config, dict) else None
+        except Exception as e:
+            _emit_nonfatal_warning(
+                f"trackio.init() could not recover the config for run '{run_name}' on '{source}': {e}. Continuing with the config passed to init()."
+            )
+            return None
+    try:
+        return SQLiteStorage.get_run_config(project, run_name, run_id=run_id)
+    except Exception as e:
+        _emit_nonfatal_warning(
+            f"trackio.init() could not recover the config for run '{run_name}': {e}. Continuing with the config passed to init()."
         )
         return None
 
@@ -655,6 +716,20 @@ def init(
         else None
     )
 
+    resumed_config = (
+        _safe_get_config_for_init(
+            project,
+            name,
+            resolved_run_id,
+            space_id,
+            server_base_url,
+            resumed,
+            remote_client=remote_client,
+        )
+        if name is not None
+        else None
+    )
+
     auto_log_cpu_detected = False
     if auto_log_cpu is None:
         auto_log_cpu_detected = cpu_available()
@@ -695,6 +770,7 @@ def init(
         write_token=write_token_resolved,
         existing_runs=existing_runs,
         initial_last_step=initial_last_step,
+        resumed_config=resumed_config,
         auto_log_gpu=auto_log_gpu,
         gpu_log_interval=gpu_log_interval,
         auto_log_cpu=auto_log_cpu,
@@ -731,6 +807,7 @@ def init(
         print(f"* Created new run: {run.name}")
 
     context_vars.current_run.set(run)
+    _register_active_run(run)
     globals()["config"] = run.config
 
     # NOTE: trackio.init() deliberately does NOT mutate any logbook that happens
