@@ -106,3 +106,23 @@ describe("processRunData smoothing", () => {
     }
   });
 });
+
+describe("processRunData log-scale time axis", () => {
+  test("keeps zero and subsecond elapsed times in order", () => {
+    const start = Date.UTC(2026, 0, 1);
+    const logs = [0, 50, 100, 500, 1000, 10000].map((ms) => ({
+      timestamp: new Date(start + ms).toISOString(),
+      "cpu/utilization": 1,
+    }));
+
+    const { rows, xColumn } = processRunData(logs, "run-1", 0, "time", true, false);
+
+    expect(xColumn).toBe("time");
+    const times = rows.map((r) => r.time);
+    expect(times[0]).toBe(0);
+    for (let i = 1; i < times.length; i++) {
+      expect(times[i]).toBeGreaterThan(times[i - 1]);
+    }
+    expect(times[4]).toBeCloseTo(Math.log10(2));
+  });
+});

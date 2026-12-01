@@ -444,6 +444,81 @@
               />
             </div>
           {/if}
+        </div>
+
+        {#if currentPage === "metrics" || currentPage === "system"}
+          <span class="section-label">Display Settings</span>
+
+          <div class="section">
+            <GradioCheckbox
+              label="Refresh metrics realtime"
+              bind:checked={realtimeEnabled}
+            />
+            <GradioCheckbox
+              label="Show section headers"
+              bind:checked={showHeaders}
+            />
+            <GradioCheckbox
+              label="Show run comparer"
+              bind:checked={showComparer}
+            />
+          </div>
+
+          <div class="section">
+            <GradioSlider
+              label="Smoothing Factor (0 = no smoothing)"
+              bind:value={smoothing}
+              min={0}
+              max={100}
+              step={1}
+            />
+          </div>
+
+          <div class="section">
+            <Dropdown
+              label="Plots per row"
+              info="Auto fits plots to the available width, up to 4 per row."
+              choices={PANELS_PER_ROW_CHOICES}
+              bind:value={panelsPerRow}
+              filterable={false}
+            />
+          </div>
+
+          <div class="section">
+            {#if currentPage === "system"}
+              <Dropdown
+                label="X-axis"
+                choices={["time"]}
+                value="time"
+                filterable={false}
+              />
+            {:else}
+              <Dropdown
+                label="X-axis"
+                choices={availableXAxes}
+                bind:value={xAxis}
+                filterable={false}
+              />
+            {/if}
+            <GradioCheckbox
+              label="Log scale X-axis"
+              bind:checked={logScaleX}
+            />
+            <GradioCheckbox
+              label="Log scale Y-axis"
+              bind:checked={logScaleY}
+            />
+          </div>
+
+          <div class="section">
+            <GradioTextbox
+              label="Metric Filter"
+              info="Filter metrics using regex patterns. Leave empty to show all metrics."
+              placeholder="e.g., loss|ndcg@10|gpu"
+              bind:value={metricFilter}
+            />
+          </div>
+
           {#if currentPage === "system" && availableSystemDevices.length > 0}
             <div class="device-group">
               <label class="select-all-label">
@@ -476,75 +551,6 @@
               </div>
             </div>
           {/if}
-        </div>
-
-        {#if currentPage === "metrics" || currentPage === "system"}
-          <span class="section-label">Display Settings</span>
-
-          <div class="section">
-            <GradioCheckbox
-              label="Refresh metrics realtime"
-              bind:checked={realtimeEnabled}
-            />
-            <GradioCheckbox
-              label="Show section headers"
-              bind:checked={showHeaders}
-            />
-            {#if currentPage === "metrics"}
-              <GradioCheckbox
-                label="Show run comparer"
-                bind:checked={showComparer}
-              />
-            {/if}
-          </div>
-
-          <div class="section">
-            <GradioSlider
-              label="Smoothing Factor (0 = no smoothing)"
-              bind:value={smoothing}
-              min={0}
-              max={100}
-              step={1}
-            />
-          </div>
-
-          {#if currentPage === "metrics"}
-            <div class="section">
-              <Dropdown
-                label="Plots per row"
-                info="Auto fits plots to the available width, up to 4 per row."
-                choices={PANELS_PER_ROW_CHOICES}
-                bind:value={panelsPerRow}
-                filterable={false}
-              />
-            </div>
-          {/if}
-
-          <div class="section">
-            <Dropdown
-              label="X-axis"
-              choices={availableXAxes}
-              bind:value={xAxis}
-              filterable={false}
-            />
-            <GradioCheckbox
-              label="Log scale X-axis"
-              bind:checked={logScaleX}
-            />
-            <GradioCheckbox
-              label="Log scale Y-axis"
-              bind:checked={logScaleY}
-            />
-          </div>
-
-          <div class="section">
-            <GradioTextbox
-              label="Metric Filter"
-              info="Filter metrics using regex patterns. Leave empty to show all metrics."
-              placeholder="e.g., loss|ndcg@10|gpu"
-              bind:value={metricFilter}
-            />
-          </div>
         {/if}
 
         {#if currentPage === "media"}
