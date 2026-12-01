@@ -1,0 +1,86 @@
+name: Sync Trackio Skill to Hugging Face
+
+on:
+  push:
+    tags:
+      - "trackio@*"
+      - "!trackio@*-*"
+  workflow_dispatch:
+
+jobs:
+  sync-skills:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trackio repo
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Determine PR title
+        id: pr_title
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            echo "title=Sync Trackio Skill ($REF_NAME)" >> "$GITHUB_OUTPUT"
+          else
+            echo "title=Sync Trackio Skill (manual trigger)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create GitHub App token
+        id: app_token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ secrets.APP_ID_HUB_SKILLS_REPO }}
+          private-key: ${{ secrets.APP_SECRET_PREM_HUB_SKILLS_REPO }}
+          owner: huggingface
+          repositories: skills
+
+      - name: Checkout skills repo
+        uses: actions/checkout@v4
+        with:
+          repository: huggingface/skills
+          token: ${{ steps.app_token.outputs.token }}
+          path: skills-repo
+
+      - name: Copy trackio skill files
+        run: |
+          grep -qx 'name: huggingface-trackio' .agents/skills/trackio/SKILL.md
+          rm -rf skills-repo/skills/huggingface-trackio
+          cp -r .agents/skills/trackio skills-repo/skills/huggingface-trackio
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Regenerate skills repo artifacts
+        working-directory: skills-repo
+        run: ./scripts/publish.sh
+
+      - name: Check for changes
+        id: check_changes
+        working-directory: skills-repo
+        run: |
+          [ -z "$(git status --porcelain)" ] && echo "changed=false" >> "$GITHUB_OUTPUT" || echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Create Pull Request
+        if: steps.check_changes.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ steps.app_token.outputs.token }}
+          path: skills-repo
+          branch: sync/trackio-skill
+          delete-branch: true
+          title: ${{ steps.pr_title.outputs.title }}
+          body: |
+            Auto-generated from [trackio@${{ github.sha }}](https://github.com/gradio-app/trackio/commit/${{ github.sha }})
+
+            Triggered by `${{ github.ref_name }}`
+
+            ---
+            This PR was created automatically by the [sync-skills](https://github.com/gradio-app/trackio/blob/main/.github/workflows/sync-skills.yml) workflow.
+          commit-message: "Sync Trackio skill from trackio@${{ github.sha }}"
+          labels: |
+            automated

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import secrets
 from contextlib import asynccontextmanager, contextmanager
@@ -9,6 +10,8 @@ from starlette.routing import Mount
 
 from trackio import utils
 from trackio.sqlite_storage import SQLiteStorage
+
+logger = logging.getLogger(__name__)
 
 
 def _assert_mcp_mutation_access(
@@ -34,9 +37,22 @@ def _assert_mcp_mutation_access(
         )
 
 
+MCP_INSTRUCTIONS = "Inspect and manage Trackio experiment data."
+
+
+def _instructions_with_skills(skills: list[Any]) -> str:
+    if not skills:
+        return MCP_INSTRUCTIONS
+    skill_uris = ", ".join(skill.uri for skill in skills)
+    return (
+        f"{MCP_INSTRUCTIONS} Before logging, alerting on, or analyzing Trackio "
+        f"data, read the Trackio skill at {skill_uris}."
+    )
+
+
 def _create_mcp_server() -> tuple[Any, dict[str, Any], type[Exception]]:
     server_kwargs: dict[str, Any] = {
-        "instructions": "Inspect and manage Trackio experiment data.",
+        "instructions": MCP_INSTRUCTIONS,
         "log_level": "WARNING",
     }
     try:
@@ -48,8 +64,34 @@ def _create_mcp_server() -> tuple[Any, dict[str, Any], type[Exception]]:
 
         server = FastMCP("Trackio", streamable_http_path="/", **server_kwargs)
         return server, {}, ToolError
-    server = MCPServer("Trackio", **server_kwargs)
+    try:
+        server = _create_server_with_skills(MCPServer, server_kwargs)
+    except Exception as e:
+        logger.warning(
+            "Not serving the Trackio skill over MCP; serving tools only: %s", e
+        )
+        server = MCPServer("Trackio", **server_kwargs)
     return server, {"streamable_http_path": "/"}, ToolError
+
+
+def _create_server_with_skills(
+    server_class: type[Any], server_kwargs: dict[str, Any]
+) -> Any:
+    from trackio.mcp_skills import (  # noqa: PLC0415
+        advertise_extensions_on_initialize,
+        create_skills_extension,
+        load_bundled_skills,
+    )
+
+    skills = load_bundled_skills()
+    extensions = [create_skills_extension(skills)] if skills else []
+    server = server_class(
+        "Trackio",
+        extensions=extensions,
+        **{**server_kwargs, "instructions": _instructions_with_skills(skills)},
+    )
+    advertise_extensions_on_initialize(server, extensions)
+    return server
 
 
 def create_mcp_integration() -> tuple[list[Any], Any]:
