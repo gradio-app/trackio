@@ -33,6 +33,17 @@ pytest tests/e2e/
 ruff check --fix --select I && ruff format
 ```
 
+### Type Checking
+```bash
+# Type check the trackio package (required before commits)
+ty check
+
+# After fixing an existing error, or when an existing error only moved
+ty check --update-baseline
+```
+
+Errors that predate type checking are recorded in `ty-baseline.json`. New code should pass without adding to it.
+
 ### Running the Application
 ```bash
 # Launch dashboard for all projects

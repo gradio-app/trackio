@@ -38,6 +38,7 @@ repository = "https://github.com/gradio-app/trackio"
 [project.optional-dependencies]
 dev = [
     "ruff==0.9.3",
+    "ty==1.0.0",
     "pytest>=8.0.0,<10.0.0",
     "playwright==1.60.0",
     "pytest-playwright>=0.7.0,<1.0.0",
@@ -76,6 +77,19 @@ artifacts = ["trackio/frontend/dist/**", "trackio/frontend_templates/**"]
 [tool.hatch.version]
 path = "trackio/package.json"
 pattern = ".*\"version\":\\s*\"(?P<version>[^\"]+)\""
+
+[tool.ty]
+baseline = "ty-baseline.json"
+
+[tool.ty.analysis]
+allowed-unresolved-imports = ["IPython.**", "certifi", "psutil", "pynvml", "tomllib"]
+
+[tool.ty.environment]
+python-version = "3.10"
+python-platform = "linux"
+
+[tool.ty.src]
+include = ["trackio/**/*.py"]
 
 [tool.ruff]
 # Exclude a variety of commonly ignored directories.

@@ -58,6 +58,10 @@ Trackio is designed to stay lightweight. For non-core functionality, we encourag
    ```bash
    ruff check --fix --select I && ruff format
    ```
+   and type check it with ty:
+   ```bash
+   ty check
+   ```
 5. If you change the dashboard, rebuild it:
    ```bash
    cd trackio/frontend
