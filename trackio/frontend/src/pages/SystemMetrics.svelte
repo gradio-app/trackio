@@ -35,7 +35,6 @@
     panelsPerRow = AUTO_PANELS_PER_ROW,
     showComparer = false,
     showHeaders = true,
-    xAxis = "time",
     logScaleX = false,
     logScaleY = false,
     metricFilter = "",
@@ -179,7 +178,7 @@
 
     const allRows = [];
     const allMetrics = new Set();
-    let nextXColumn = xAxis === "step" ? "step" : "time";
+    let nextXColumn = "time";
 
     for (const run of selectedRuns) {
       const runKey = run.id ?? run.name;
@@ -190,7 +189,7 @@
         logs,
         run,
         smoothing,
-        xAxis === "step" ? "step" : "time",
+        "time",
         logScaleX,
         logScaleY,
       );
@@ -355,14 +354,12 @@
   });
 
   $effect(() => {
-    xAxis;
     logScaleX;
     xLim = null;
   });
 
   $effect(() => {
     smoothing;
-    xAxis;
     logScaleX;
     logScaleY;
     if (hasLoaded) {

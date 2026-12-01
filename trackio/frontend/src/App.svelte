@@ -725,7 +725,6 @@
           {panelsPerRow}
           {showComparer}
           {showHeaders}
-          {xAxis}
           {logScaleX}
           {logScaleY}
           {metricFilter}

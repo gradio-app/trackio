@@ -485,12 +485,21 @@
           </div>
 
           <div class="section">
-            <Dropdown
-              label="X-axis"
-              choices={availableXAxes}
-              bind:value={xAxis}
-              filterable={false}
-            />
+            {#if currentPage === "system"}
+              <Dropdown
+                label="X-axis"
+                choices={["time"]}
+                value="time"
+                filterable={false}
+              />
+            {:else}
+              <Dropdown
+                label="X-axis"
+                choices={availableXAxes}
+                bind:value={xAxis}
+                filterable={false}
+              />
+            {/if}
             <GradioCheckbox
               label="Log scale X-axis"
               bind:checked={logScaleX}
