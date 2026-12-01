@@ -2342,6 +2342,21 @@ class SQLiteStorage:
                 conn.commit()
 
     @staticmethod
+    def is_iso_timestamp(value: str) -> bool:
+        """Whether SQLite reads `value` as a dated ISO 8601 timestamp in time queries."""
+        conn = sqlite3.connect(":memory:")
+        try:
+            return bool(
+                conn.execute(
+                    "SELECT julianday(?1) IS NOT NULL"
+                    " AND ?1 GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'",
+                    (str(value),),
+                ).fetchone()[0]
+            )
+        finally:
+            conn.close()
+
+    @staticmethod
     def get_alerts(
         project: str,
         run_name: str | None = None,
@@ -2373,7 +2388,7 @@ class SQLiteStorage:
                     conditions.append("level = ?")
                     params.append(level)
                 if since is not None:
-                    conditions.append("timestamp > ?")
+                    conditions.append("julianday(timestamp) > julianday(?)")
                     params.append(since)
                 if conditions:
                     query += " WHERE " + " AND ".join(conditions)

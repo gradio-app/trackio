@@ -57,6 +57,14 @@ def _get_space(args):
     return getattr(args, "space", None)
 
 
+def _require_timestamp(value, flag):
+    if value is not None and not SQLiteStorage.is_iso_timestamp(value):
+        error_exit(
+            f"{flag} must be an ISO 8601 timestamp such as "
+            f"2025-06-01T12:00:00Z or 2025-06-01T14:00:00+02:00, got '{value}'."
+        )
+
+
 def _get_remote(args):
     space = _get_space(args)
     if not space:
@@ -2150,12 +2158,13 @@ def main():
             else:
                 print(format_system_metric_names(system_metrics))
         elif args.list_type == "alerts":
+            _require_timestamp(args.since, "--since")
             if remote:
                 alerts = remote.predict(
                     args.project,
                     args.run,
-                    args.level,
-                    args.since,
+                    level=args.level,
+                    since=args.since,
                     api_name="/get_alerts",
                 )
             else:
@@ -2303,6 +2312,7 @@ def main():
                 print(format_run_summary(summary))
         elif args.get_type == "metric":
             at_time = getattr(args, "at_time", None)
+            _require_timestamp(at_time, "--at-time")
             if remote:
                 values = remote.predict(
                     args.project,
@@ -2356,6 +2366,7 @@ def main():
                 error_exit(
                     "Provide --step, --around (with --window), or --at-time (with --window)."
                 )
+            _require_timestamp(at_time, "--at-time")
             if remote:
                 snapshot = remote.predict(
                     args.project,
@@ -2515,12 +2526,13 @@ def main():
         elif args.get_type == "trace-summary":
             _handle_get_trace_summary(args, remote)
         elif args.get_type == "alerts":
+            _require_timestamp(args.since, "--since")
             if remote:
                 alerts = remote.predict(
                     args.project,
                     args.run,
-                    args.level,
-                    args.since,
+                    level=args.level,
+                    since=args.since,
                     api_name="/get_alerts",
                 )
             else:
