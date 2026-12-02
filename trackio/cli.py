@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import TypedDict
 
 import huggingface_hub
-from huggingface_hub.utils import get_session
 
 import trackio
 from trackio import freeze, show, sync
@@ -47,6 +46,12 @@ from trackio.frontend_config import (
 )
 from trackio.lean_export import write_lean_export
 from trackio.markdown import Markdown
+from trackio.mcp_skills import (
+    SOURCE_SKILL_DIR,
+    find_command_file,
+    find_skill_dir,
+    skill_files,
+)
 from trackio.provenance import verify_project_code
 from trackio.registry_storage import parse_collection_target
 from trackio.remote_client import RemoteClient
@@ -2962,44 +2967,19 @@ def _handle_skills_add(args):
     CLAUDE_GLOBAL = Path("~/.claude/skills")
 
     SKILL_ID = "trackio"
-    GITHUB_RAW = "https://raw.githubusercontent.com/gradio-app/trackio/main"
-    SKILL_PREFIX = ".agents/skills/trackio"
-    SKILL_FILES = [
-        "SKILL.md",
-        "alerts.md",
-        "logging_metrics.md",
-        "retrieving_metrics.md",
-        "storage_schema.md",
-        "traces.md",
-        "logbook.md",
-    ]
-    COMMAND_PREFIX = ".agents/commands"
     COMMAND_FILE = "logbook.md"
 
-    REPO_ROOT = Path(__file__).resolve().parent.parent
-    USE_LOCAL = (REPO_ROOT / SKILL_PREFIX / "SKILL.md").is_file()
-
-    if USE_LOCAL:
-        print(f"Using local Trackio source at {REPO_ROOT}")
-
-    def download(url: str) -> str:
-        try:
-            response = get_session().get(url)
-            response.raise_for_status()
-        except Exception as e:
-            error_exit(
-                f"Failed to download {url}\n{e}\n\n"
-                "Make sure you have internet access. The skill files are fetched from "
-                "the Trackio GitHub repository."
-            )
-        return response.text
-
-    def get_content(prefix: str, fname: str) -> str:
-        if USE_LOCAL:
-            local = REPO_ROOT / prefix / fname
-            if local.is_file():
-                return local.read_text(encoding="utf-8")
-        return download(f"{GITHUB_RAW}/{prefix}/{fname}")
+    # Install the copy bundled with this trackio, so the skill always describes
+    # the installed version and no network access is needed.
+    skill_dir = find_skill_dir()
+    command_path = find_command_file(COMMAND_FILE)
+    if skill_dir is None or command_path is None:
+        error_exit(
+            "This trackio installation doesn't include the Trackio skill. "
+            "Reinstall trackio and try again."
+        )
+    if skill_dir == SOURCE_SKILL_DIR:
+        print(f"Using local Trackio source at {SOURCE_SKILL_DIR.parents[2]}")
 
     def remove_existing(path: Path, force: bool):
         if not (path.exists() or path.is_symlink()):
@@ -3019,10 +2999,10 @@ def _handle_skills_add(args):
         dest = skills_dir / SKILL_ID
         remove_existing(dest, force)
         dest.mkdir()
-        for fname in SKILL_FILES:
-            (dest / fname).write_text(
-                get_content(SKILL_PREFIX, fname), encoding="utf-8"
-            )
+        for path in skill_files(skill_dir):
+            target = dest / path.relative_to(skill_dir)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(path.read_bytes())
         return dest
 
     def create_symlink(
@@ -3045,7 +3025,7 @@ def _handle_skills_add(args):
             error_exit(
                 f"Command already exists at {dest}.\nRe-run with --force to overwrite."
             )
-        content = get_content(COMMAND_PREFIX, COMMAND_FILE)
+        content = command_path.read_text(encoding="utf-8")
         if strip_frontmatter:
             content = re.sub(r"\A---\n.*?\n---\n+", "", content, flags=re.S)
         dest.write_text(content, encoding="utf-8")
