@@ -469,7 +469,8 @@ _RUN_ID_TABLES = {
             text TEXT,
             level TEXT NOT NULL DEFAULT 'warn',
             step INTEGER,
-            alert_id TEXT
+            alert_id TEXT,
+            space_id TEXT
         )
         """,
         (
@@ -477,6 +478,8 @@ _RUN_ID_TABLES = {
             "CREATE INDEX idx_alerts_timestamp ON alerts(timestamp)",
             "CREATE UNIQUE INDEX idx_alerts_alert_id ON alerts(alert_id) "
             "WHERE alert_id IS NOT NULL",
+            "CREATE INDEX idx_alerts_pending ON alerts(space_id) "
+            "WHERE space_id IS NOT NULL",
         ),
     ),
 }
@@ -804,7 +807,8 @@ class SQLiteStorage:
                         text TEXT,
                         level TEXT NOT NULL DEFAULT 'warn',
                         step INTEGER,
-                        alert_id TEXT
+                        alert_id TEXT,
+                        space_id TEXT
                     )
                     """
                 )
@@ -1004,6 +1008,14 @@ class SQLiteStorage:
                     """
                     CREATE UNIQUE INDEX IF NOT EXISTS idx_alerts_alert_id
                     ON alerts(alert_id) WHERE alert_id IS NOT NULL
+                    """
+                )
+                if "space_id" not in alerts_cols:
+                    cursor.execute("ALTER TABLE alerts ADD COLUMN space_id TEXT")
+                cursor.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_alerts_pending
+                    ON alerts(space_id) WHERE space_id IS NOT NULL
                     """
                 )
 
@@ -2285,7 +2297,12 @@ class SQLiteStorage:
         timestamps: list[str] | None = None,
         alert_ids: Sequence[str | None] | None = None,
         run_id: str | None = None,
+        space_id: str | None = None,
     ):
+        """
+        Store alerts for a run. `space_id` marks the rows as still owed to that
+        remote destination, the same way it does for `bulk_log`.
+        """
         if not titles:
             return
 
@@ -2298,53 +2315,43 @@ class SQLiteStorage:
                 cursor = conn.cursor()
                 supports_run_ids = SQLiteStorage._supports_run_ids(conn, "alerts")
                 resolved_run_id = run_id or run
+                columns = [
+                    "timestamp",
+                    "run_name",
+                    "title",
+                    "text",
+                    "level",
+                    "step",
+                    "alert_id",
+                ]
+                if supports_run_ids:
+                    columns.append("run_id")
+                if space_id is not None:
+                    columns.append("space_id")
                 data = []
                 for i in range(len(titles)):
-                    aid = alert_ids[i] if alert_ids else None
+                    row = [
+                        timestamps[i],
+                        run,
+                        titles[i],
+                        texts[i],
+                        levels[i],
+                        steps[i],
+                        alert_ids[i] if alert_ids else None,
+                    ]
                     if supports_run_ids:
-                        data.append(
-                            (
-                                resolved_run_id,
-                                timestamps[i],
-                                run,
-                                titles[i],
-                                texts[i],
-                                levels[i],
-                                steps[i],
-                                aid,
-                            )
-                        )
-                    else:
-                        data.append(
-                            (
-                                timestamps[i],
-                                run,
-                                titles[i],
-                                texts[i],
-                                levels[i],
-                                steps[i],
-                                aid,
-                            )
-                        )
+                        row.append(resolved_run_id)
+                    if space_id is not None:
+                        row.append(space_id)
+                    data.append(row)
 
-                if supports_run_ids:
-                    cursor.executemany(
-                        """
-                        INSERT OR IGNORE INTO alerts
-                        (run_id, timestamp, run_name, title, text, level, step, alert_id)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        data,
-                    )
-                else:
-                    cursor.executemany(
-                        """
-                        INSERT OR IGNORE INTO alerts
-                        (timestamp, run_name, title, text, level, step, alert_id)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        data,
-                    )
+                cursor.executemany(
+                    f"""
+                    INSERT OR IGNORE INTO alerts ({", ".join(columns)})
+                    VALUES ({", ".join("?" * len(columns))})
+                    """,
+                    data,
+                )
                 conn.commit()
 
     @staticmethod
@@ -4320,12 +4327,10 @@ class SQLiteStorage:
                     if alerts_identity is not None:
                         try:
                             alerts_col, alerts_val = alerts_identity
-                            alerts_select = (
-                                "SELECT timestamp, title, text, level, step, alert_id"
-                                + (", run_id" if alerts_has_run_id else "")
-                                + f" FROM alerts WHERE {alerts_col} = ?"
+                            source_cursor.execute(
+                                f"SELECT * FROM alerts WHERE {alerts_col} = ?",
+                                (alerts_val,),
                             )
-                            source_cursor.execute(alerts_select, (alerts_val,))
                             alert_rows = source_cursor.fetchall()
                         except sqlite3.OperationalError:
                             alert_rows = []
@@ -4513,65 +4518,31 @@ class SQLiteStorage:
                             except sqlite3.OperationalError:
                                 pass
 
+                        alerts_sync_columns = SQLiteStorage._sync_columns(
+                            source_conn, target_conn, "alerts"
+                        )
                         for row in alert_rows:
+                            values = {
+                                "timestamp": row["timestamp"],
+                                "run_name": run,
+                                "title": row["title"],
+                                "text": row["text"],
+                                "level": row["level"],
+                                "step": row["step"],
+                                "alert_id": row["alert_id"],
+                            }
+                            if alerts_has_run_id and target_alerts_run_id:
+                                values["run_id"] = row["run_id"]
+                            elif target_alerts_run_id and generated_run_id is not None:
+                                values["run_id"] = generated_run_id
+                            for column in alerts_sync_columns:
+                                values[column] = row[column]
                             try:
-                                if (
-                                    alerts_has_run_id
-                                    and target_alerts_run_id
-                                    and "run_id" in row.keys()
-                                ):
-                                    target_cursor.execute(
-                                        """
-                                        INSERT OR IGNORE INTO alerts (timestamp, run_name, title, text, level, step, alert_id, run_id)
-                                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                                        """,
-                                        (
-                                            row["timestamp"],
-                                            run,
-                                            row["title"],
-                                            row["text"],
-                                            row["level"],
-                                            row["step"],
-                                            row["alert_id"],
-                                            row["run_id"],
-                                        ),
-                                    )
-                                elif (
-                                    target_alerts_run_id
-                                    and generated_run_id is not None
-                                ):
-                                    target_cursor.execute(
-                                        """
-                                        INSERT OR IGNORE INTO alerts (timestamp, run_name, title, text, level, step, alert_id, run_id)
-                                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                                        """,
-                                        (
-                                            row["timestamp"],
-                                            run,
-                                            row["title"],
-                                            row["text"],
-                                            row["level"],
-                                            row["step"],
-                                            row["alert_id"],
-                                            generated_run_id,
-                                        ),
-                                    )
-                                else:
-                                    target_cursor.execute(
-                                        """
-                                        INSERT OR IGNORE INTO alerts (timestamp, run_name, title, text, level, step, alert_id)
-                                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                                        """,
-                                        (
-                                            row["timestamp"],
-                                            run,
-                                            row["title"],
-                                            row["text"],
-                                            row["level"],
-                                            row["step"],
-                                            row["alert_id"],
-                                        ),
-                                    )
+                                target_cursor.execute(
+                                    f"INSERT OR IGNORE INTO alerts ({', '.join(values)}) "
+                                    f"VALUES ({', '.join('?' * len(values))})",
+                                    list(values.values()),
+                                )
                             except sqlite3.OperationalError:
                                 pass
 
@@ -4940,6 +4911,16 @@ class SQLiteStorage:
                 pass
             try:
                 cursor.execute(
+                    "SELECT EXISTS(SELECT 1 FROM alerts WHERE space_id IS NOT NULL "
+                    "AND (? IS NULL OR space_id = ?) LIMIT 1)",
+                    (space_id, space_id),
+                )
+                if cursor.fetchone()[0]:
+                    return True
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute(
                     "SELECT EXISTS(SELECT 1 FROM pending_uploads "
                     "WHERE (? IS NULL OR space_id = ?) LIMIT 1)",
                     (space_id, space_id),
@@ -4999,6 +4980,7 @@ class SQLiteStorage:
             rows = cursor.fetchall()
             if not rows:
                 return None
+            configs = SQLiteStorage._stored_run_configs(conn) if include_config else {}
             logs = []
             ids = []
             for row in rows:
@@ -5016,10 +4998,83 @@ class SQLiteStorage:
                 for field in extra_fields or []:
                     entry[field] = row[field]
                 if include_config:
-                    entry["config"] = None
+                    entry["config"] = configs.pop(entry["run_id"], None) or configs.pop(
+                        entry["run"], None
+                    )
                 logs.append(entry)
                 ids.append(row["id"])
             return {"logs": logs, "ids": ids, "space_id": rows[0]["space_id"]}
+
+    @staticmethod
+    def _stored_run_configs(conn: sqlite3.Connection) -> dict[str, dict]:
+        """Stored configs keyed by run id, or by run name in a database that
+        predates run ids."""
+        try:
+            key = (
+                "run_id"
+                if "run_id" in SQLiteStorage._table_columns(conn, "configs")
+                else "run_name"
+            )
+            rows = conn.execute(f"SELECT {key}, config FROM configs").fetchall()
+        except sqlite3.OperationalError:
+            return {}
+        return {
+            row[0]: deserialize_values(orjson.loads(row[1]))
+            for row in rows
+            if row[0] is not None
+        }
+
+    @staticmethod
+    def get_pending_alerts(project: str, space_id: str | None = None) -> dict | None:
+        """Return alerts still buffered for a remote server."""
+        db_path = SQLiteStorage.get_project_db_path(project)
+        if not db_path.exists():
+            return None
+        with SQLiteStorage._get_connection(db_path) as conn:
+            cursor = conn.cursor()
+            try:
+                run_id_col = (
+                    "run_id, "
+                    if SQLiteStorage._supports_run_ids(conn, "alerts")
+                    else ""
+                )
+                cursor.execute(
+                    f"""SELECT id, timestamp, {run_id_col}run_name, title, text, level,
+                    step, alert_id, space_id
+                    FROM alerts WHERE space_id IS NOT NULL
+                    AND (? IS NULL OR space_id = ?) ORDER BY id""",
+                    (space_id, space_id),
+                )
+            except sqlite3.OperationalError:
+                return None
+            rows = cursor.fetchall()
+            if not rows:
+                return None
+            alerts = [
+                {
+                    "project": project,
+                    "run": row["run_name"],
+                    "run_id": row["run_id"]
+                    if "run_id" in row.keys()
+                    else row["run_name"],
+                    "title": row["title"],
+                    "text": row["text"],
+                    "level": row["level"],
+                    "step": row["step"],
+                    "timestamp": row["timestamp"],
+                    "alert_id": row["alert_id"],
+                }
+                for row in rows
+            ]
+            return {
+                "alerts": alerts,
+                "ids": [row["id"] for row in rows],
+                "space_id": rows[0]["space_id"],
+            }
+
+    @staticmethod
+    def clear_pending_alerts(project: str, alert_row_ids: list[int]) -> None:
+        SQLiteStorage._clear_pending(project, "alerts", alert_row_ids)
 
     @staticmethod
     def clear_pending_system_logs(project: str, metric_ids: list[int]) -> None:
@@ -5093,11 +5148,14 @@ class SQLiteStorage:
             return
         with SQLiteStorage._get_process_lock(project):
             with SQLiteStorage._get_connection(db_path) as conn:
-                placeholders = ",".join("?" * len(ids))
-                conn.execute(
-                    f"UPDATE {table} SET space_id = NULL WHERE id IN ({placeholders})",
-                    ids,
-                )
+                for start in range(0, len(ids), _SQL_IN_CHUNK):
+                    chunk = ids[start : start + _SQL_IN_CHUNK]
+                    placeholders = ",".join("?" * len(chunk))
+                    conn.execute(
+                        f"UPDATE {table} SET space_id = NULL "
+                        f"WHERE id IN ({placeholders})",
+                        chunk,
+                    )
                 conn.commit()
 
     @staticmethod
@@ -5164,11 +5222,13 @@ class SQLiteStorage:
             return
         with SQLiteStorage._get_process_lock(project):
             with SQLiteStorage._get_connection(db_path) as conn:
-                placeholders = ",".join("?" * len(upload_ids))
-                conn.execute(
-                    f"DELETE FROM pending_uploads WHERE id IN ({placeholders})",
-                    upload_ids,
-                )
+                for start in range(0, len(upload_ids), _SQL_IN_CHUNK):
+                    chunk = upload_ids[start : start + _SQL_IN_CHUNK]
+                    placeholders = ",".join("?" * len(chunk))
+                    conn.execute(
+                        f"DELETE FROM pending_uploads WHERE id IN ({placeholders})",
+                        chunk,
+                    )
                 conn.commit()
 
     @staticmethod

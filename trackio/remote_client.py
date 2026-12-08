@@ -104,6 +104,26 @@ def is_transient_remote_error(exc: BaseException) -> bool:
     return isinstance(exc, (httpx2.RequestError, ConnectionError))
 
 
+def _raise_for_status_with_server_error(resp: httpx2.Response) -> None:
+    """Like `resp.raise_for_status()`, but the exception message leads with the
+    `{"error": ...}` text a Trackio server sends alongside a failing status."""
+    if resp.is_success:
+        return
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    error = body.get("error") if isinstance(body, dict) else None
+    if not error:
+        resp.raise_for_status()
+        return
+    raise httpx2.HTTPStatusError(
+        f"{error} (HTTP {resp.status_code} from {resp.request.url})",
+        request=resp.request,
+        response=resp,
+    )
+
+
 class _TrackioHTTPClient:
     def __init__(
         self,
@@ -130,7 +150,7 @@ class _TrackioHTTPClient:
                 files={"files": (path.name, f)},
                 **self.httpx_kwargs,
             )
-        resp.raise_for_status()
+        _raise_for_status_with_server_error(resp)
         uploaded_path = resp.json()["paths"][0]
         return {
             **file_data,
@@ -169,7 +189,7 @@ class _TrackioHTTPClient:
             raise RuntimeError(
                 f"Space '{self.src}' does not support '/{api_name}'. Redeploy with `trackio sync`."
             )
-        resp.raise_for_status()
+        _raise_for_status_with_server_error(resp)
         body = resp.json()
         if body.get("error") is not None:
             raise RuntimeError(body["error"])

@@ -125,7 +125,9 @@ _write_queue: deque[tuple[str, Any]] = deque()
 _flush_thread: threading.Thread | None = None
 _flush_lock = threading.Lock()
 _FLUSH_INTERVAL = 2.0
-_MAX_RETRIES = 30
+_MAX_FLUSH_BACKOFF = 15.0
+_MAX_QUEUED_WRITES = 1000
+_RETRYABLE_WRITE_ERRORS = ("locked", "busy", "disk i/o error", "readonly")
 
 _LOGS_BATCH_MAX_RUNS = 64
 _LOGS_BATCH_MAX_POINTS = 10_000
@@ -212,55 +214,62 @@ def _normalize_bool_param(value: Any, name: str) -> bool:
     raise TrackioAPIError(f"{name} must be a boolean")
 
 
-def _enqueue_write(kind: str, payload: Any) -> None:
-    _write_queue.append((kind, payload))
-    _ensure_flush_thread()
+def _is_retryable_write_error(error: sqlite3.OperationalError) -> bool:
+    msg = str(error).lower()
+    return any(marker in msg for marker in _RETRYABLE_WRITE_ERRORS)
 
 
-def _ensure_flush_thread() -> None:
+def _write_or_enqueue(kind: str, payload: Any) -> None:
+    """Write a batch now, or queue it for the flush thread if SQLite is
+    temporarily unavailable. Raises when the batch can be neither written nor
+    queued, so a request only succeeds if its rows are stored or will be."""
+    try:
+        getattr(SQLiteStorage, kind)(**payload)
+    except sqlite3.OperationalError as e:
+        if not _is_retryable_write_error(e):
+            raise
+        _enqueue_write(kind, payload, e)
+
+
+def _enqueue_write(
+    kind: str, payload: Any, cause: sqlite3.OperationalError | None = None
+) -> None:
     global _flush_thread
     with _flush_lock:
-        if _flush_thread is not None and _flush_thread.is_alive():
-            return
-        _flush_thread = threading.Thread(target=_flush_loop, daemon=True)
-        _flush_thread.start()
+        if len(_write_queue) >= _MAX_QUEUED_WRITES:
+            raise sqlite3.OperationalError(
+                f"write queue is full ({_MAX_QUEUED_WRITES} batches waiting): "
+                f"{cause or 'database unavailable'}"
+            )
+        _write_queue.append((kind, payload))
+        if _flush_thread is None or not _flush_thread.is_alive():
+            _flush_thread = threading.Thread(target=_flush_loop, daemon=True)
+            _flush_thread.start()
 
 
 def _flush_loop() -> None:
+    global _flush_thread
     retries = 0
-    while _write_queue and retries < _MAX_RETRIES:
-        kind, payload = _write_queue[0]
+    while True:
+        with _flush_lock:
+            if not _write_queue:
+                _flush_thread = None
+                return
+            kind, payload = _write_queue[0]
         try:
-            if kind == "bulk_log":
-                SQLiteStorage.bulk_log(**payload)
-            elif kind == "bulk_log_system":
-                SQLiteStorage.bulk_log_system(**payload)
-            elif kind == "bulk_alert":
-                SQLiteStorage.bulk_alert(**payload)
-            _write_queue.popleft()
-            retries = 0
+            getattr(SQLiteStorage, kind)(**payload)
         except sqlite3.OperationalError as e:
-            msg = str(e).lower()
-            if "disk i/o error" in msg or "readonly" in msg:
+            if _is_retryable_write_error(e):
                 retries += 1
-                logger.warning(
-                    "write queue: flush failed (%s), retry %d/%d",
-                    e,
-                    retries,
-                    _MAX_RETRIES,
-                )
-                time.sleep(min(_FLUSH_INTERVAL * retries, 15.0))
-            else:
-                logger.error("write queue: non-retryable error (%s), dropping entry", e)
-                _write_queue.popleft()
-                retries = 0
-    if _write_queue:
-        logger.error(
-            "write queue: giving up after %d retries, %d entries dropped",
-            _MAX_RETRIES,
-            len(_write_queue),
-        )
-        _write_queue.clear()
+                logger.warning("write queue: flush failed (%s), retry %d", e, retries)
+                time.sleep(min(_FLUSH_INTERVAL * retries, _MAX_FLUSH_BACKOFF))
+                continue
+            logger.error("write queue: non-retryable error (%s), dropping entry", e)
+        except Exception as e:
+            logger.error("write queue: unexpected error (%s), dropping entry", e)
+        with _flush_lock:
+            _write_queue.popleft()
+        retries = 0
 
 
 write_token = os.environ.get("TRACKIO_WRITE_TOKEN") or secrets.token_urlsafe(32)
@@ -933,10 +942,7 @@ def bulk_log(
             config=data["config"],
             log_ids=data["log_ids"] if has_log_ids else None,
         )
-        try:
-            SQLiteStorage.bulk_log(**payload)
-        except sqlite3.OperationalError:
-            _enqueue_write("bulk_log", payload)
+        _write_or_enqueue("bulk_log", payload)
 
 
 def bulk_log_system(
@@ -965,10 +971,7 @@ def bulk_log_system(
             timestamps=data["timestamps"],
             log_ids=data["log_ids"] if has_log_ids else None,
         )
-        try:
-            SQLiteStorage.bulk_log_system(**payload)
-        except sqlite3.OperationalError:
-            _enqueue_write("bulk_log_system", payload)
+        _write_or_enqueue("bulk_log_system", payload)
 
 
 def bulk_alert(
@@ -1010,10 +1013,7 @@ def bulk_alert(
             timestamps=data["timestamps"],
             alert_ids=data["alert_ids"] if has_alert_ids else None,
         )
-        try:
-            SQLiteStorage.bulk_alert(**payload)
-        except sqlite3.OperationalError:
-            _enqueue_write("bulk_alert", payload)
+        _write_or_enqueue("bulk_alert", payload)
 
 
 def get_alerts(
