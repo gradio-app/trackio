@@ -81,25 +81,90 @@ _SCRUB_BEARER_PATTERN = re.compile(r"(?i)(bearer\s+)([A-Za-z0-9._~+/=-]{8,})")
 # ``key = value`` / ``"key": "value"`` shaped secrets: redact only the value so
 # the surrounding structure (and any JSON quoting) stays intact.
 _SCRUB_NAME_START = r"(?<![A-Za-z0-9])"
-_SCRUB_KV_SEPARATOR = r"((?:\\?[\"'])?\s*[=:]\s*(?:\\?[\"'])?)"
+_SCRUB_KV_SEPARATOR = r"(?:\\?[\"'])?\s*[=:]\s*"
 _SCRUB_KV_VALUE = r"(?:[^\s\"'&,}\\]|\\[^\s\"'])"
+_SCRUB_ESCAPED_QUOTED_VALUE = r"(?:[^\"\\\r\n]|\\[^\"\r\n])"
+_SCRUB_DOUBLE_QUOTED_VALUE = r"(?:[^\"\\\r\n]|\\[^\r\n])"
+_SCRUB_SINGLE_QUOTED_VALUE = r"(?:[^'\"\\\r\n]|\\[^'\r\n])"
+_SCRUB_NOT_JSON_STRUCTURE = r"(?!\s*[,:}\]])"
+
+
+def _scrub_kv_pattern(names: str, repeat: str) -> "re.Pattern[str]":
+    return re.compile(
+        rf"(?i){_SCRUB_NAME_START}(?P<name>{names})\b{_SCRUB_KV_SEPARATOR}(?:"
+        rf"\\\"{_SCRUB_NOT_JSON_STRUCTURE}(?P<escaped>{_SCRUB_ESCAPED_QUOTED_VALUE}{repeat})(?=\\\")"
+        rf"|\"{_SCRUB_NOT_JSON_STRUCTURE}(?P<double>{_SCRUB_DOUBLE_QUOTED_VALUE}{repeat})(?=\")"
+        rf"|'(?P<single>{_SCRUB_SINGLE_QUOTED_VALUE}{repeat})(?=')"
+        rf"|(?:\\?[\"'])?(?P<bare>{_SCRUB_KV_VALUE}{repeat})"
+        r")"
+    )
+
 
 _SCRUB_KV_PATTERNS = (
-    re.compile(
-        rf"(?i){_SCRUB_NAME_START}(HF_TOKEN|HUGGING_FACE_HUB_TOKEN"
-        rf"|HUGGINGFACEHUB_API_TOKEN|HUGGINGFACE_TOKEN)\b{_SCRUB_KV_SEPARATOR}"
-        rf"({_SCRUB_KV_VALUE}+)"
+    _scrub_kv_pattern(
+        "HF_TOKEN|HUGGING_FACE_HUB_TOKEN|HUGGINGFACEHUB_API_TOKEN|HUGGINGFACE_TOKEN",
+        "+",
     ),
     re.compile(
-        rf"(?i){_SCRUB_NAME_START}(aws_secret_access_key)\b{_SCRUB_KV_SEPARATOR}"
-        r"([A-Za-z0-9/+=]{16,})"
+        rf"(?i){_SCRUB_NAME_START}(?P<name>aws_secret_access_key)\b"
+        rf"{_SCRUB_KV_SEPARATOR}(?:\\?[\"'])?(?P<bare>[A-Za-z0-9/+=]{{16,}})"
     ),
-    re.compile(
-        rf"(?i){_SCRUB_NAME_START}(api[_-]?key|apikey|access[_-]?token"
-        rf"|auth[_-]?token|token|password|passwd|secret)\b{_SCRUB_KV_SEPARATOR}"
-        rf"({_SCRUB_KV_VALUE}{{4,}})"
+    _scrub_kv_pattern(
+        "api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token"
+        "|password|passwd|secret",
+        "{4,}",
     ),
 )
+
+_SCRUB_VALUE_GROUPS = ("escaped", "double", "single", "bare")
+_SCRUB_NUMBER = re.compile(r"[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
+_SCRUB_QUALIFIER = re.compile(r"([A-Za-z0-9]+)[_-]$")
+_SCRUB_COUNTER_QUALIFIERS = frozenset(
+    {
+        "audio",
+        "average",
+        "avg",
+        "cache",
+        "cached",
+        "completion",
+        "context",
+        "count",
+        "decode",
+        "decoded",
+        "decoder",
+        "encode",
+        "encoded",
+        "encoder",
+        "eval",
+        "generated",
+        "generation",
+        "image",
+        "input",
+        "max",
+        "mean",
+        "median",
+        "min",
+        "n",
+        "num",
+        "output",
+        "per",
+        "prompt",
+        "reasoning",
+        "sum",
+        "text",
+        "thinking",
+        "total",
+    }
+)
+
+
+def _is_token_counter(match: "re.Match[str]", value: str) -> bool:
+    if match.group("name").lower() != "token":
+        return False
+    if not _SCRUB_NUMBER.fullmatch(value):
+        return False
+    qualifier = _SCRUB_QUALIFIER.search(match.string, 0, match.start("name"))
+    return bool(qualifier) and qualifier.group(1).lower() in _SCRUB_COUNTER_QUALIFIERS
 
 
 def scrub_text(text: str) -> tuple[str, int]:
@@ -124,10 +189,14 @@ def scrub_text(text: str) -> tuple[str, int]:
 
     def _value(match: "re.Match[str]") -> str:
         nonlocal count
-        if match.group(3) == REDACTION_PLACEHOLDER:
+        groups = match.groupdict()
+        group = next(name for name in _SCRUB_VALUE_GROUPS if groups.get(name))
+        value = groups[group]
+        if value == REDACTION_PLACEHOLDER or _is_token_counter(match, value):
             return match.group(0)
         count += 1
-        return match.group(1) + match.group(2) + REDACTION_PLACEHOLDER
+        prefix = match.string[match.start() : match.start(group)]
+        return prefix + REDACTION_PLACEHOLDER
 
     for pattern in _SCRUB_TOKEN_PATTERNS:
         text = pattern.sub(_full, text)

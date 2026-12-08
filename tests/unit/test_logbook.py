@@ -1206,3 +1206,110 @@ def test_attach_trace_keeps_event_with_quoted_secret(proj, tmp_path):
     )
     assert "marker-755" in stored
     assert "hunter2pass" not in stored
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "avg_token=2048 decode_token=1024 max_tokens=4096",
+        "prompt_token: 15360, completion-token: 20480",
+        '{"total_token": 123456, "num_token": "4096"}',
+        "per_token=0.00125 mean_token=1234.5",
+    ],
+)
+def test_scrub_text_keeps_numeric_token_counters(text):
+    from trackio import logbook_trace
+
+    scrubbed, count = logbook_trace.scrub_text(text)
+    assert count == 0
+    assert scrubbed == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "DB_PASSWORD=12345678",
+        "avg_password=12345678",
+        "OPENAI_API_KEY=12345678",
+        "max_secret=12345678",
+        "HF_TOKEN=12345678",
+        "access_token=12345678",
+        "total_access_token=12345678",
+        "session_token=12345678",
+        "token=12345678",
+        "avg_token=hunter2pass",
+        "avg_token=1234abcd",
+    ],
+)
+def test_scrub_text_redacts_numeric_and_counter_like_credentials(text):
+    from trackio import logbook_trace
+
+    scrubbed, count = logbook_trace.scrub_text(text)
+    name = text.split("=")[0]
+    assert count == 1
+    assert scrubbed == f"{name}={logbook_trace.REDACTION_PLACEHOLDER}"
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ('password="correct horse battery"', 'password="{R}" tail'),
+        ("password='correct horse battery'", "password='{R}' tail"),
+        ('OPENAI_API_KEY="it\'s a, secret} & more"', 'OPENAI_API_KEY="{R}" tail'),
+        ('HF_TOKEN="two words"', 'HF_TOKEN="{R}" tail'),
+        ('password="back\\\\slash end\\\\"', 'password="{R}" tail'),
+        ("password=hunter2pass", "password={R} tail"),
+        ("password='unterminated value", "password='{R} value tail"),
+    ],
+)
+def test_scrub_text_redacts_whole_quoted_values(text, expected):
+    from trackio import logbook_trace
+
+    plain, plain_count = logbook_trace.scrub_text(f"{text} tail")
+    assert plain_count == 1
+    assert plain == expected.replace("{R}", logbook_trace.REDACTION_PLACEHOLDER)
+
+    line = json.dumps({"role": "user", "content": f"{text} tail"})
+    scrubbed, count = logbook_trace.scrub_text(line)
+    event = json.loads(scrubbed)
+    assert count == 1
+    assert event["content"] == plain
+    assert event["role"] == "user"
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"password": "top-level va lue, } & 'more'", "role": "user"},
+        {"api_key": 'has "double" quotes inside', "role": "user"},
+        {"content": "password='single with \"double\" inside' tail", "role": "user"},
+        {"content": json.dumps({"api_key": "nested va lue"}), "role": "user"},
+    ],
+)
+def test_scrub_text_keeps_json_valid_for_quoted_values(event):
+    from trackio import logbook_trace
+
+    scrubbed, count = logbook_trace.scrub_text(json.dumps(event))
+    out = json.loads(scrubbed)
+    assert count == 1
+    assert out.keys() == event.keys()
+    assert out["role"] == "user"
+    for word in ("lue", "double", "more", "inside"):
+        assert word not in scrubbed
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"content": "set HF_TOKEN=", "next": "value"},
+        {"content": "enter the password:", "next_key": "value"},
+        {"content": json.dumps({"note": "your secret:", "other": "value"})},
+    ],
+)
+def test_scrub_text_leaves_json_structure_after_a_trailing_name(event):
+    from trackio import logbook_trace
+
+    line = json.dumps(event)
+    scrubbed, count = logbook_trace.scrub_text(line)
+    assert count == 0
+    assert scrubbed == line
