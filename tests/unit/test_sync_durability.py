@@ -138,8 +138,8 @@ def test_entry_queued_as_flush_thread_exits_is_written(write_queue, monkeypatch)
     fired = threading.Event()
 
     class RacyQueue(deque):
-        def __len__(self):
-            length = super().__len__()
+        def observe(self):
+            length = deque.__len__(self)
             if (
                 length == 0
                 and not fired.is_set()
@@ -152,6 +152,12 @@ def test_entry_queued_as_flush_thread_exits_is_written(write_queue, monkeypatch)
                 enqueue.start()
                 enqueue.join(timeout=0.3)
             return length
+
+        def __len__(self):
+            return self.observe()
+
+        def __bool__(self):
+            return self.observe() > 0
 
     monkeypatch.setattr(server, "_write_queue", RacyQueue())
     server._enqueue_write(
