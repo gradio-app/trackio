@@ -1,4 +1,6 @@
 <script>
+  import MediaMeta from "./MediaMeta.svelte";
+
   let {
     item,
     compact = false,
@@ -60,10 +62,7 @@
         : ""}
     </div>
     {#if item._run !== undefined}
-      <div class="object-meta">
-        <span class="run-dot" style:background={color}></span>
-        <span class="meta-text">{item._run}, Step: {item.step}</span>
-      </div>
+      <MediaMeta run={item._run} step={item.step} {color} />
     {/if}
   </div>
 {/if}
@@ -128,25 +127,5 @@
   .object-kind {
     font-size: var(--text-xs, 11px);
     text-transform: capitalize;
-  }
-  .object-meta {
-    display: flex;
-    align-items: center;
-    gap: 3px;
-    font-size: var(--text-xs, 11px);
-    color: var(--body-text-color-subdued, #9ca3af);
-    font-variant-numeric: tabular-nums;
-  }
-  .run-dot {
-    width: 8px;
-    height: 8px;
-    flex-shrink: 0;
-    border-radius: 50%;
-    margin: 0 2px;
-  }
-  .meta-text {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 </style>
