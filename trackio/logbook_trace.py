@@ -80,15 +80,24 @@ _SCRUB_BEARER_PATTERN = re.compile(r"(?i)(bearer\s+)([A-Za-z0-9._~+/=-]{8,})")
 
 # ``key = value`` / ``"key": "value"`` shaped secrets: redact only the value so
 # the surrounding structure (and any JSON quoting) stays intact.
+_SCRUB_NAME_START = r"(?<![A-Za-z0-9])"
+_SCRUB_KV_SEPARATOR = r"((?:\\?[\"'])?\s*[=:]\s*(?:\\?[\"'])?)"
+_SCRUB_KV_VALUE = r"(?:[^\s\"'&,}\\]|\\[^\s\"'])"
+
 _SCRUB_KV_PATTERNS = (
     re.compile(
-        r"(?i)\b(HF_TOKEN|HUGGING_FACE_HUB_TOKEN|HUGGINGFACEHUB_API_TOKEN"
-        r"|HUGGINGFACE_TOKEN)\b(\s*[=:]\s*\"?)([^\s\"'&,}]+)"
+        rf"(?i){_SCRUB_NAME_START}(HF_TOKEN|HUGGING_FACE_HUB_TOKEN"
+        rf"|HUGGINGFACEHUB_API_TOKEN|HUGGINGFACE_TOKEN)\b{_SCRUB_KV_SEPARATOR}"
+        rf"({_SCRUB_KV_VALUE}+)"
     ),
-    re.compile(r"(?i)\b(aws_secret_access_key)\b(\s*[=:]\s*\"?)([A-Za-z0-9/+=]{16,})"),
     re.compile(
-        r"(?i)\b(api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token"
-        r"|password|passwd|secret)\b(\"?\s*[=:]\s*\"?)([^\s\"'&,}]{4,})"
+        rf"(?i){_SCRUB_NAME_START}(aws_secret_access_key)\b{_SCRUB_KV_SEPARATOR}"
+        r"([A-Za-z0-9/+=]{16,})"
+    ),
+    re.compile(
+        rf"(?i){_SCRUB_NAME_START}(api[_-]?key|apikey|access[_-]?token"
+        rf"|auth[_-]?token|token|password|passwd|secret)\b{_SCRUB_KV_SEPARATOR}"
+        rf"({_SCRUB_KV_VALUE}{{4,}})"
     ),
 )
 

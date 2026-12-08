@@ -37,11 +37,19 @@
 
   /* -------------------- minimal markdown -------------------- */
 
+  function isSafeLinkUrl(url) {
+    const scheme = String(url)
+      .replace(/[\u0000-\u0020]/g, "")
+      .match(/^([a-z][a-z0-9+.-]*):/i);
+    return !scheme || /^(https?|mailto)$/i.test(scheme[1]);
+  }
+
   function inline(text) {
     let t = esc(text);
     t = t.replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`);
     t = t.replace(/\*\*([^*]+)\*\*/g, (_, c) => `<strong>${c}</strong>`);
     t = t.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, txt, url) => {
+      if (!isSafeLinkUrl(url)) return txt;
       const safe = esc(url);
       const attrs = /^https?:/.test(url) ? ' target="_blank" rel="noopener"' : "";
       const item = /^https?:/.test(url) ? classifyResource(url) : null;

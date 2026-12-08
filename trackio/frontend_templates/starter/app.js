@@ -202,7 +202,9 @@ function renderRunList() {
 
     const text = document.createElement("span");
     text.className = "run-option-text";
-    text.innerHTML = `<strong>${run.name || "Unnamed run"}</strong>`;
+    const strong = document.createElement("strong");
+    strong.textContent = run.name || "Unnamed run";
+    text.appendChild(strong);
 
     wrapper.appendChild(input);
     wrapper.appendChild(marker);
@@ -232,7 +234,7 @@ function renderMetricCard(metricName, seriesByRun) {
     card.innerHTML = `
       <div class="metric-card-head">
         <div>
-          <h3>${metricName}</h3>
+          <h3>${escapeHtml(metricName)}</h3>
           <div class="metric-run">Selected runs</div>
         </div>
       </div>
@@ -264,25 +266,25 @@ function renderMetricCard(metricName, seriesByRun) {
       (entry) => `
         <span class="metric-legend-item">
           <span class="metric-legend-dot" style="background:${entry.color}"></span>
-          ${entry.runName}
+          ${escapeHtml(entry.runName)}
         </span>
       `,
     )
     .join("");
   const latestSummary = nonEmptySeries
-    .map((entry) => `${entry.runName}: ${formatValue(entry.rows.at(-1).value)}`)
+    .map((entry) => escapeHtml(`${entry.runName}: ${formatValue(entry.rows.at(-1).value)}`))
     .join(" | ");
 
   card.innerHTML = `
     <div class="metric-card-head">
       <div>
-        <h3>${metricName}</h3>
+        <h3>${escapeHtml(metricName)}</h3>
         <div class="metric-run">${nonEmptySeries.length} run${nonEmptySeries.length === 1 ? "" : "s"} overlaid</div>
       </div>
       <div class="metric-latest">${latestSummary}</div>
     </div>
     <div class="plot-shell">
-      <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${metricName} line plot">
+      <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(metricName)} line plot">
         <line class="plot-axis" x1="${padding}" y1="${height - padding}" x2="${width - padding}" y2="${height - padding}"></line>
         ${lineMarkup}
       </svg>
@@ -392,11 +394,11 @@ function renderTraceRows(traces) {
     row.setAttribute("tabindex", "0");
     row.setAttribute("aria-expanded", "false");
     row.innerHTML = `
-      <td><span class="trace-id">${trace.id}</span></td>
-      <td class="trace-request">${request}</td>
-      <td>${trace.run || "—"}</td>
-      <td>${trace.step ?? "—"}</td>
-      <td>${formatTraceTime(trace.timestamp)}</td>
+      <td><span class="trace-id">${escapeHtml(trace.id)}</span></td>
+      <td class="trace-request">${escapeHtml(request)}</td>
+      <td>${escapeHtml(trace.run || "—")}</td>
+      <td>${escapeHtml(trace.step ?? "—")}</td>
+      <td>${escapeHtml(formatTraceTime(trace.timestamp))}</td>
     `;
     const detailRow = document.createElement("tr");
     detailRow.className = "trace-detail-row";

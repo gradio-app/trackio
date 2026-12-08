@@ -1121,3 +1121,88 @@ def test_scan_hub_refs_written_into_workspace_manifest(proj):
             "label": "me/xyz789",
         }
     ]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "OPENAI_API_KEY",
+        "WANDB_API_KEY",
+        "DB_PASSWORD",
+        "MY_HF_TOKEN",
+        "PROD_AWS_SECRET_ACCESS_KEY",
+    ],
+)
+def test_scrub_text_redacts_prefixed_secret_names(name):
+    from trackio import logbook_trace
+
+    secret = "s3cr3tValue1234567890"
+    for line in (
+        f"export {name}={secret}",
+        f'{name}="{secret}"',
+        f"{name}='{secret}'",
+        f"{name}: {secret}",
+    ):
+        scrubbed, count = logbook_trace.scrub_text(line)
+        assert count == 1, line
+        assert secret not in scrubbed
+        assert name in scrubbed
+
+
+def test_scrub_text_keeps_plural_and_suffixed_names():
+    from trackio import logbook_trace
+
+    text = "max_tokens=4096 password_hint=none tokenizer=bert-base secrets: listed"
+    scrubbed, count = logbook_trace.scrub_text(text)
+    assert count == 0
+    assert scrubbed == text
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        'ran login --flag "password=hunter2pass" then quit',
+        'export OPENAI_API_KEY="hunter2pass"',
+        "export HF_TOKEN='hunter2pass'",
+        '{"api_key": "hunter2pass", "note": "nested json"}',
+        'HF_TOKEN=hunter2pass"',
+        "password=hunter2pass\\",
+        'password=hunter2pass\\"',
+        "password=hunter2pass\nnext line",
+    ],
+)
+def test_scrub_file_keeps_jsonl_valid_around_escaped_quotes(tmp_path, content):
+    from trackio import logbook_trace
+
+    src = tmp_path / "in.jsonl"
+    dst = tmp_path / "out.jsonl"
+    src.write_text(
+        json.dumps({"role": "user", "content": content}) + "\n", encoding="utf-8"
+    )
+    count = logbook_trace.scrub_file(src, dst)
+    event = json.loads(dst.read_text(encoding="utf-8"))
+    assert count == 1
+    assert "hunter2pass" not in event["content"]
+    assert logbook_trace.REDACTION_PLACEHOLDER in event["content"]
+    assert event["role"] == "user"
+
+
+def test_attach_trace_keeps_event_with_quoted_secret(proj, tmp_path):
+    trace_path = tmp_path / "quoted-secret.jsonl"
+    trace_path.write_text(
+        json.dumps(
+            {"role": "user", "content": 'ran login "password=hunter2pass" marker-755'}
+        )
+        + "\n"
+        + json.dumps({"role": "assistant", "content": "ok"})
+        + "\n",
+        encoding="utf-8",
+    )
+    result = logbook.attach_trace(proj, trace_path)
+    assert result["scrub_redactions"] == 1
+    stored = "".join(
+        path.read_text(encoding="utf-8")
+        for path in (proj / "logbook" / "traces").rglob("*.json")
+    )
+    assert "marker-755" in stored
+    assert "hunter2pass" not in stored

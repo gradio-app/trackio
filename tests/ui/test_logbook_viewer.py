@@ -505,3 +505,64 @@ def test_public_repo_visibility_and_hub_ref_filtering(tmp_path, monkeypatch):
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_markdown_links_only_render_safe_url_schemes(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    proj = logbook.create_logbook("Link scheme logbook")
+    page_slug = logbook.ensure_page(proj, "Links")
+    logbook.add_markdown_cell(
+        proj,
+        page_slug,
+        "\n\n".join(
+            [
+                "[script link](javascript:window.__xss=1)",
+                "[mixed case](JaVaScRiPt:window.__xss=1)",
+                "[data link](data:text/html,<script>window.__xss=1</script>)",
+                "[vb link](vbscript:msgbox)",
+                "[web link](https://example.com/page)",
+                "[mail link](mailto:someone@example.com)",
+                "[relative link](notes/readme.md)",
+                "[anchor link](#/view/trace)",
+            ]
+        ),
+    )
+    logbook.write_site_files(proj)
+
+    handler = functools.partial(
+        _QuietHandler, directory=str(logbook.logbook_root(proj))
+    )
+    socketserver.ThreadingTCPServer.allow_reuse_address = True
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch()
+                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                page.goto(f"http://127.0.0.1:{server.server_address[1]}/")
+
+                expect(page.get_by_text("web link", exact=True)).to_be_visible()
+                hrefs = page.locator("#page a[href]").evaluate_all(
+                    "els => els.map(a => a.getAttribute('href'))"
+                )
+                assert "https://example.com/page" in hrefs
+                assert "mailto:someone@example.com" in hrefs
+                assert "notes/readme.md" in hrefs
+                assert "#/view/trace" in hrefs
+                assert not [
+                    href
+                    for href in hrefs
+                    if re.match(r"\s*(javascript|data|vbscript):", href, re.I)
+                ]
+                for label in ["script link", "mixed case", "data link", "vb link"]:
+                    expect(
+                        page.locator("p").get_by_text(label, exact=True)
+                    ).to_be_visible()
+                    expect(
+                        page.get_by_role("link", name=label, exact=True)
+                    ).to_have_count(0)
+                browser.close()
+        finally:
+            server.shutdown()
+            thread.join()
