@@ -1,4 +1,6 @@
+import httpx2
 import pytest
+from huggingface_hub.errors import HfHubHTTPError
 from starlette.testclient import TestClient
 
 from trackio import server
@@ -168,3 +170,186 @@ def test_force_sync_does_not_skip_the_dataset_import(space_client, monkeypatch):
     assert response.status_code == 200
     assert loads == [1]
     assert SQLiteStorage._dataset_import_attempted is False
+
+
+WRITE_BEARER = {"Authorization": "Bearer hf_write"}
+READ_BEARER = {"Authorization": "Bearer hf_read"}
+
+
+def _hub_error(status_code):
+    response = httpx2.Response(
+        status_code,
+        request=httpx2.Request("GET", "https://huggingface.co/api/whoami-v2"),
+    )
+    return HfHubHTTPError("Invalid user token.", response=response)
+
+
+def _only_hf_write_token(token):
+    if token != "hf_write":
+        raise PermissionError("no write access")
+
+
+def _fail_whoami(monkeypatch, status_code):
+    def whoami(*args, **kwargs):
+        raise _hub_error(status_code)
+
+    monkeypatch.setattr(server.HfApi, "whoami", whoami)
+
+
+def _mutation_status(client, **kwargs):
+    response = client.post("/api/get_run_mutation_status", json={}, **kwargs)
+    assert response.status_code == 200
+    return response.json()["data"]
+
+
+def test_bearer_token_with_write_access_can_mutate_runs(space_client, monkeypatch):
+    monkeypatch.setattr(server, "check_hf_token_has_write_access", _only_hf_write_token)
+    SQLiteStorage.bulk_log("proj", "old", [{"loss": 1.0}], steps=[0])
+
+    assert _mutation_status(space_client, headers=WRITE_BEARER) == {
+        "spaces": True,
+        "allowed": True,
+        "auth": "hf_token",
+    }
+
+    renamed = space_client.post(
+        "/api/rename_run",
+        json={"project": "proj", "old_name": "old", "new_name": "new"},
+        headers=WRITE_BEARER,
+    )
+    assert renamed.status_code == 200
+    assert SQLiteStorage.get_runs("proj") == ["new"]
+
+    deleted = space_client.post(
+        "/api/delete_run", json={"project": "proj", "run": "new"}, headers=WRITE_BEARER
+    )
+    assert deleted.status_code == 200
+    assert SQLiteStorage.get_runs("proj") == []
+
+
+def test_bearer_token_without_write_access_cannot_mutate_runs(
+    space_client, monkeypatch
+):
+    monkeypatch.setattr(server, "check_hf_token_has_write_access", _only_hf_write_token)
+    SQLiteStorage.bulk_log("proj", "run", [{"loss": 1.0}], steps=[0])
+
+    assert _mutation_status(space_client, headers=READ_BEARER) == {
+        "spaces": True,
+        "allowed": False,
+        "auth": "none",
+    }
+    denied = space_client.post(
+        "/api/delete_run", json={"project": "proj", "run": "run"}, headers=READ_BEARER
+    )
+    assert denied.status_code == 400
+    assert denied.json()["error"] == "no write access"
+    assert SQLiteStorage.get_runs("proj") == ["run"]
+
+
+@pytest.mark.parametrize("authorization", ["", "Basic abc", "Bearer", "Bearer a b"])
+def test_malformed_authorization_header_is_not_a_credential(
+    space_client, monkeypatch, authorization
+):
+    seen = []
+    monkeypatch.setattr(server, "check_hf_token_has_write_access", seen.append)
+    SQLiteStorage.bulk_log("proj", "run", [{"loss": 1.0}], steps=[0])
+
+    denied = space_client.post(
+        "/api/delete_run",
+        json={"project": "proj", "run": "run"},
+        headers={"Authorization": authorization},
+    )
+
+    assert denied.status_code == 400
+    assert "Sign in with Hugging Face" in denied.json()["error"]
+    assert seen == []
+    assert SQLiteStorage.get_runs("proj") == ["run"]
+
+
+def test_read_only_bearer_does_not_block_a_valid_write_token(space_client, monkeypatch):
+    monkeypatch.setattr(server, "check_hf_token_has_write_access", _only_hf_write_token)
+    SQLiteStorage.bulk_log("proj", "run", [{"loss": 1.0}], steps=[0])
+    headers = {**READ_BEARER, "X-Trackio-Write-Token": server.write_token}
+
+    assert _mutation_status(space_client, headers=headers)["auth"] == "write_token"
+    deleted = space_client.post(
+        "/api/delete_run", json={"project": "proj", "run": "run"}, headers=headers
+    )
+    assert deleted.status_code == 200
+    assert SQLiteStorage.get_runs("proj") == []
+
+
+@pytest.mark.parametrize("status_code", [401, 403])
+def test_expired_sign_in_is_reported_instead_of_a_server_error(
+    space_client, monkeypatch, status_code
+):
+    _fail_whoami(monkeypatch, status_code)
+    SQLiteStorage.bulk_log("proj", "run", [{"loss": 1.0}], steps=[0])
+
+    assert _mutation_status(space_client, headers=OWNER_COOKIE) == {
+        "spaces": True,
+        "allowed": False,
+        "auth": "oauth_invalid",
+    }
+    denied = space_client.post(
+        "/api/delete_run", json={"project": "proj", "run": "run"}, headers=OWNER_COOKIE
+    )
+    assert denied.status_code == 400
+    assert "Sign in with Hugging Face again" in denied.json()["error"]
+    assert SQLiteStorage.get_runs("proj") == ["run"]
+    assert server._oauth_write_cache == {}
+
+    headers = {**OWNER_COOKIE, "X-Trackio-Write-Token": server.write_token}
+    assert _mutation_status(space_client, headers=headers)["auth"] == "write_token"
+    deleted = space_client.post(
+        "/api/delete_run", json={"project": "proj", "run": "run"}, headers=headers
+    )
+    assert deleted.status_code == 200
+    assert SQLiteStorage.get_runs("proj") == []
+
+
+def test_hub_outage_during_sign_in_check_fails_closed(space_client, monkeypatch):
+    _fail_whoami(monkeypatch, 503)
+    SQLiteStorage.bulk_log("proj", "run", [{"loss": 1.0}], steps=[0])
+
+    response = space_client.post(
+        "/api/delete_run",
+        json={"project": "proj", "run": "run"},
+        headers={**OWNER_COOKIE, "X-Trackio-Write-Token": server.write_token},
+    )
+
+    assert response.status_code == 500
+    assert SQLiteStorage.get_runs("proj") == ["run"]
+
+
+def test_local_mode_ignores_bearer_token_for_run_mutations(space_client, monkeypatch):
+    monkeypatch.delenv("SYSTEM")
+    monkeypatch.setattr(server, "check_hf_token_has_write_access", lambda token: None)
+    SQLiteStorage.bulk_log("proj", "run", [{"loss": 1.0}], steps=[0])
+
+    assert _mutation_status(space_client, headers=WRITE_BEARER) == {
+        "spaces": False,
+        "allowed": False,
+        "auth": "none",
+    }
+    denied = space_client.post(
+        "/api/delete_run", json={"project": "proj", "run": "run"}, headers=WRITE_BEARER
+    )
+    assert denied.status_code == 400
+    assert SQLiteStorage.get_runs("proj") == ["run"]
+
+
+def test_json_content_type_guard_applies_with_bearer_and_cookie(
+    space_client, monkeypatch
+):
+    monkeypatch.setattr(server, "check_hf_token_has_write_access", lambda token: None)
+    SQLiteStorage.bulk_log("proj", "run", [{"loss": 1.0}], steps=[0])
+
+    response = space_client.post(
+        "/api/delete_run",
+        content='{"project": "proj", "run": "run"}',
+        headers={**WRITE_BEARER, **OWNER_COOKIE, "Content-Type": "text/plain"},
+    )
+
+    assert response.status_code == 415
+    assert SQLiteStorage.get_runs("proj") == ["run"]
