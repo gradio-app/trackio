@@ -7,6 +7,7 @@ import sqlite3
 import sys
 import time
 import uuid
+from array import array
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -25,6 +26,7 @@ else:
     _msvcrt = None
 
 import huggingface_hub as hf
+import numpy as np
 import orjson
 
 from trackio import cas, references
@@ -2783,7 +2785,66 @@ class SQLiteStorage:
         return budgets
 
     @staticmethod
-    def _stable_subsample_metric_group(rows: list[int], max_points: int) -> list[int]:
+    def _extrema_preserving_positions(
+        series: Sequence[array],
+        point_count: int,
+        stride: int,
+        max_points: int,
+    ) -> list[int] | None:
+        bounds = []
+        for values in series:
+            column = np.frombuffer(values, dtype=np.float64)[:point_count]
+            if len(column) < point_count:
+                column = np.concatenate(
+                    [column, np.full(point_count - len(column), np.nan)]
+                )
+            missing = np.isnan(column)
+            if missing.all():
+                continue
+            if missing.any():
+                bounds.append(
+                    (
+                        np.where(missing, np.inf, column),
+                        np.where(missing, -np.inf, column),
+                    )
+                )
+            else:
+                bounds.append((column, column))
+        if not bounds:
+            return None
+
+        while True:
+            bucket_count = (point_count + stride - 1) // stride
+            padding = bucket_count * stride - point_count
+            starts = np.arange(0, bucket_count * stride, stride)
+            keep = np.zeros(bucket_count * stride, dtype=bool)
+            keep[starts] = True
+            for lows, highs in bounds:
+                keep[
+                    starts
+                    + np.pad(lows, (0, padding), constant_values=np.inf)
+                    .reshape(bucket_count, stride)
+                    .argmin(axis=1)
+                ] = True
+                keep[
+                    starts
+                    + np.pad(highs, (0, padding), constant_values=-np.inf)
+                    .reshape(bucket_count, stride)
+                    .argmax(axis=1)
+                ] = True
+            positions = np.flatnonzero(keep)
+            if len(positions) <= max_points:
+                return positions.tolist()
+            if stride >= point_count:
+                return None
+            stride *= 2
+
+    @staticmethod
+    def _stable_subsample_metric_group(
+        rows: list[int],
+        max_points: int,
+        series: Sequence[array] | None = None,
+    ) -> list[int]:
         if max_points < 1:
             return []
         if len(rows) <= max_points:
@@ -2795,6 +2856,15 @@ class SQLiteStorage:
         anchored_points = len(rows) - 1
         while (anchored_points + stride - 1) // stride > max_points - 1:
             stride *= 2
+
+        if series:
+            positions = SQLiteStorage._extrema_preserving_positions(
+                series, anchored_points, stride, max_points - 1
+            )
+            if positions is not None:
+                sampled = [rows[position] for position in positions]
+                sampled.append(rows[-1])
+                return sampled
 
         sampled = [rows[index] for index in range(0, len(rows) - 1, stride)]
         sampled.append(rows[-1])
@@ -2812,6 +2882,7 @@ class SQLiteStorage:
 
         signature_by_key_order: dict[tuple[str, ...], tuple[str, ...]] = {}
         grouped_indices: dict[tuple[str, ...], list[int]] = {}
+        grouped_series: dict[tuple[str, ...], dict[str, array]] = {}
         for index, row in enumerate(rows):
             metrics = orjson.loads(row["metrics"])
             key_order = tuple(metrics)
@@ -2824,9 +2895,27 @@ class SQLiteStorage:
                     signature_by_key_order[key_order] = signature
             if scalar_only and not signature:
                 continue
-            grouped_indices.setdefault(signature, []).append(index)
+            group = grouped_indices.get(signature)
+            if group is None:
+                group = grouped_indices[signature] = []
+                grouped_series[signature] = {}
+            series = grouped_series[signature]
+            position = len(group)
+            for key, value in metrics.items():
+                if type(value) is float or type(value) is int:
+                    column = series.get(key)
+                    if column is None:
+                        column = series[key] = array("d")
+                    if len(column) < position:
+                        column.extend([float("nan")] * (position - len(column)))
+                    try:
+                        column.append(value)
+                    except OverflowError:
+                        pass
+            group.append(index)
 
         groups = list(grouped_indices.values())
+        group_series = [list(series.values()) for series in grouped_series.values()]
         total_rows = sum(len(group) for group in groups)
         if total_rows <= max_points:
             sampled_indices = [index for group in groups for index in group]
@@ -2836,8 +2925,12 @@ class SQLiteStorage:
             )
             sampled_indices = [
                 index
-                for group, budget in zip(groups, budgets, strict=True)
-                for index in SQLiteStorage._stable_subsample_metric_group(group, budget)
+                for group, budget, series in zip(
+                    groups, budgets, group_series, strict=True
+                )
+                for index in SQLiteStorage._stable_subsample_metric_group(
+                    group, budget, series
+                )
             ]
         sampled_indices.sort()
         return [rows[index] for index in sampled_indices]
