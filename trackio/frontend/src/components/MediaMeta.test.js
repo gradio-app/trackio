@@ -31,6 +31,18 @@ describe("MediaMeta", () => {
     expect(meta.title).toBe("baseline");
   });
 
+  it("groups the run dot with the step so they wrap together ahead of the run name", () => {
+    const meta = render({ run: "baseline", step: 2000 });
+
+    const [lead, separator, text] = meta.children;
+    expect([...lead.children].map((child) => child.className.split(" ")[0])).toEqual([
+      "run-dot",
+      "meta-step",
+    ]);
+    expect(separator.className).toContain("meta-sep");
+    expect(text.textContent).toBe("baseline");
+  });
+
   it("renders no dangling separator when the run name is empty", () => {
     const meta = render({ run: "", step: 3 });
 

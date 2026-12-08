@@ -32,9 +32,7 @@ async function render(logs) {
 
 const footers = () =>
   [...target.querySelectorAll(".media-meta")].map((meta) =>
-    [...meta.children]
-      .filter((child) => !child.classList.contains("run-dot"))
-      .map((child) => child.textContent),
+    [...meta.children].map((child) => child.textContent.trim()),
   );
 
 beforeEach(() => {
