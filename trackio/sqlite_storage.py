@@ -4980,7 +4980,9 @@ class SQLiteStorage:
             rows = cursor.fetchall()
             if not rows:
                 return None
-            configs = SQLiteStorage._stored_run_configs(conn) if include_config else {}
+            configs = (
+                SQLiteStorage._stored_run_configs(conn, rows) if include_config else {}
+            )
             logs = []
             ids = []
             for row in rows:
@@ -5006,23 +5008,32 @@ class SQLiteStorage:
             return {"logs": logs, "ids": ids, "space_id": rows[0]["space_id"]}
 
     @staticmethod
-    def _stored_run_configs(conn: sqlite3.Connection) -> dict[str, dict]:
-        """Stored configs keyed by run id, or by run name in a database that
-        predates run ids."""
+    def _stored_run_configs(
+        conn: sqlite3.Connection, pending_rows: Sequence[sqlite3.Row]
+    ) -> dict[str, dict]:
+        """Stored configs of the runs in `pending_rows`, keyed by run id, or by
+        run name in a database that predates run ids."""
+        key = (
+            "run_id"
+            if "run_id" in SQLiteStorage._table_columns(conn, "configs")
+            and pending_rows
+            and "run_id" in pending_rows[0].keys()
+            else "run_name"
+        )
+        wanted = sorted({row[key] for row in pending_rows if row[key] is not None})
+        configs = {}
         try:
-            key = (
-                "run_id"
-                if "run_id" in SQLiteStorage._table_columns(conn, "configs")
-                else "run_name"
-            )
-            rows = conn.execute(f"SELECT {key}, config FROM configs").fetchall()
+            for start in range(0, len(wanted), _SQL_IN_CHUNK):
+                chunk = wanted[start : start + _SQL_IN_CHUNK]
+                for found, config in conn.execute(
+                    f"SELECT {key}, config FROM configs "
+                    f"WHERE {key} IN ({','.join('?' * len(chunk))})",
+                    chunk,
+                ):
+                    configs[found] = deserialize_values(orjson.loads(config))
         except sqlite3.OperationalError:
             return {}
-        return {
-            row[0]: deserialize_values(orjson.loads(row[1]))
-            for row in rows
-            if row[0] is not None
-        }
+        return configs
 
     @staticmethod
     def get_pending_alerts(project: str, space_id: str | None = None) -> dict | None:

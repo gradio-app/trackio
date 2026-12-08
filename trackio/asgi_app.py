@@ -18,7 +18,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Route
 
 from trackio import utils
-from trackio.exceptions import TrackioAPIError
+from trackio.exceptions import TrackioAPIError, TrackioUnavailableError
 from trackio.remote_client import HTTP_API_VERSION
 
 logger = logging.getLogger("trackio.asgi_app")
@@ -350,6 +350,8 @@ async def run_api_request(request: Request, api_name: str) -> Response:
         return JSONResponse({"data": _json_safe(result)})
     except TrackioAPIError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
+    except TrackioUnavailableError as e:
+        return JSONResponse({"error": str(e)}, status_code=503)
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
 
