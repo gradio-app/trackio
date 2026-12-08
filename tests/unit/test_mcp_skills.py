@@ -161,6 +161,8 @@ def test_source_tree_upload_includes_skill_in_one_commit(monkeypatch):
             "trackio/__init__.py",
             "trackio/_skill/SKILL.md",
             "trackio/_skill/removed_reference.md",
+            "trackio/_commands/logbook.md",
+            "trackio/_commands/removed_command.md",
         ]
     )
 
@@ -171,10 +173,15 @@ def test_source_tree_upload_includes_skill_in_one_commit(monkeypatch):
     assert only["parent_commit"] == "base"
     assert api.listed_revisions == ["base"]
     added = _paths(only, huggingface_hub.CommitOperationAdd)
-    assert {"trackio/__init__.py", "trackio/_skill/SKILL.md"} <= added
+    assert {
+        "trackio/__init__.py",
+        "trackio/_skill/SKILL.md",
+        "trackio/_commands/logbook.md",
+    } <= added
     assert not any("__pycache__" in path for path in added)
     assert _paths(only, huggingface_hub.CommitOperationDelete) == {
-        "trackio/_skill/removed_reference.md"
+        "trackio/_skill/removed_reference.md",
+        "trackio/_commands/removed_command.md",
     }
 
 
@@ -187,7 +194,7 @@ def test_source_tree_upload_skips_skill_when_packaged(monkeypatch):
     (only,) = api.commits
     assert api.listed_revisions == []
     assert not any(
-        path.startswith("trackio/_skill/")
+        path.startswith(("trackio/_skill/", "trackio/_commands/"))
         for path in _paths(only, huggingface_hub.CommitOperationAdd)
     )
     assert _paths(only, huggingface_hub.CommitOperationDelete) == set()

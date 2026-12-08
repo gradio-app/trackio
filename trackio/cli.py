@@ -2972,11 +2972,21 @@ def _handle_skills_add(args):
     # Install the copy bundled with this trackio, so the skill always describes
     # the installed version and no network access is needed.
     skill_dir = find_skill_dir()
-    command_path = find_command_file(COMMAND_FILE)
-    if skill_dir is None or command_path is None:
+    if skill_dir is None:
         error_exit(
             "This trackio installation doesn't include the Trackio skill. "
             "Reinstall trackio and try again."
+        )
+    command_path = find_command_file(COMMAND_FILE)
+    installs_command = (
+        not args.dest
+        and not args.no_command
+        and any((args.cursor, args.claude, args.codex, args.opencode, args.pi))
+    )
+    if installs_command and command_path is None:
+        error_exit(
+            "This trackio installation doesn't include the '/logbook' command. "
+            "Reinstall trackio, or re-run with --no-command to install only the skill."
         )
     if skill_dir == SOURCE_SKILL_DIR:
         print(f"Using local Trackio source at {SOURCE_SKILL_DIR.parents[2]}")
@@ -2997,6 +3007,8 @@ def _handle_skills_add(args):
         skills_dir = skills_dir.expanduser().resolve()
         skills_dir.mkdir(parents=True, exist_ok=True)
         dest = skills_dir / SKILL_ID
+        if dest.resolve() == skill_dir.resolve():
+            return dest
         remove_existing(dest, force)
         dest.mkdir()
         for path in skill_files(skill_dir):
@@ -3024,6 +3036,10 @@ def _handle_skills_add(args):
         if dest.exists() and not force:
             error_exit(
                 f"Command already exists at {dest}.\nRe-run with --force to overwrite."
+            )
+        if command_path is None:
+            error_exit(
+                "This trackio installation doesn't include the '/logbook' command."
             )
         content = command_path.read_text(encoding="utf-8")
         if strip_frontmatter:

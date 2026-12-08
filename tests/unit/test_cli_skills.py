@@ -87,3 +87,56 @@ def test_skills_add_fails_without_a_bundled_skill(tmp_path, monkeypatch, capsys)
     assert exc.value.code != 0
     assert "doesn't include the Trackio skill" in capsys.readouterr().err
     assert not (tmp_path / "skills" / "trackio").exists()
+
+
+def test_skills_add_force_keeps_the_skill_when_installing_onto_itself(
+    packaged_copy, tmp_path, monkeypatch, capsys
+):
+    skill_dir = tmp_path / "repo" / ".agents" / "skills" / "trackio"
+    skill_dir.parent.mkdir(parents=True)
+    packaged_copy.rename(skill_dir)
+    monkeypatch.setattr(mcp_skills, "PACKAGED_SKILL_DIR", skill_dir)
+    monkeypatch.chdir(tmp_path / "repo")
+    before = _tree(skill_dir)
+
+    _run_cli(monkeypatch, "skills", "add", "--force")
+
+    assert before
+    assert _tree(skill_dir) == before
+    assert "Installed 'trackio'" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "args",
+    [("--dest", "skills"), ("--claude", "--no-command", "--no-hook"), ()],
+    ids=["dest", "no-command", "no-agent"],
+)
+def test_skills_add_does_not_need_the_command_when_not_installing_it(
+    packaged_copy, tmp_path, monkeypatch, args
+):
+    if "--claude" in args and sys.platform == "win32":
+        pytest.skip("needs symlink privileges")
+    monkeypatch.setattr(mcp_skills, "PACKAGED_COMMANDS_DIR", tmp_path / "missing")
+    monkeypatch.setattr(mcp_skills, "SOURCE_COMMANDS_DIR", tmp_path / "missing")
+    monkeypatch.chdir(tmp_path)
+
+    _run_cli(monkeypatch, "skills", "add", *args)
+
+    installed = tmp_path / ("skills" if args[:1] == ("--dest",) else ".agents/skills")
+    assert (installed / "trackio" / "SKILL.md").is_file()
+    assert not (tmp_path / ".claude" / "commands").exists()
+
+
+def test_skills_add_fails_before_installing_without_a_needed_command(
+    packaged_copy, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(mcp_skills, "PACKAGED_COMMANDS_DIR", tmp_path / "missing")
+    monkeypatch.setattr(mcp_skills, "SOURCE_COMMANDS_DIR", tmp_path / "missing")
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(SystemExit) as exc:
+        _run_cli(monkeypatch, "skills", "add", "--claude", "--no-hook")
+
+    assert exc.value.code != 0
+    assert "--no-command" in capsys.readouterr().err
+    assert not (tmp_path / ".agents").exists()
