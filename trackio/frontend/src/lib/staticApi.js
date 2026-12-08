@@ -3,7 +3,7 @@ import {
   buildRunOwnership,
   canonicalLinkRunId,
 } from "./lineage.js";
-import { readParquet } from "./parquetReader.js";
+import { payloadEntries, readParquet } from "./parquetReader.js";
 
 let config = null;
 let metricsData = null;
@@ -130,9 +130,23 @@ const STRUCTURAL_KEYS = new Set([
   "created_at",
 ]);
 
+const CONFIG_STRUCTURAL_KEYS = new Set(["id", "run_id", "run_name", "created_at"]);
+
+const RUN_SUMMARY_CONFIG_STRUCTURAL_KEYS = new Set(["id", "run_name", "created_at"]);
+
 function parseRows(raw) {
   if (!raw || raw.length === 0) return { rows: [], columns: [] };
   return { rows: raw, columns: Object.keys(raw[0]) };
+}
+
+function presentPayloadKeys(rows) {
+  const present = new Set();
+  for (const row of rows) {
+    for (const [key, value] of payloadEntries(row, STRUCTURAL_KEYS)) {
+      if (value !== null && value !== undefined) present.add(key);
+    }
+  }
+  return [...present];
 }
 
 function normalizeRun(run) {
@@ -166,19 +180,8 @@ export async function getRunsForProject() {
 
 export async function getMetricsForRun(_project, run) {
   const raw = await getMetricsData();
-  const { rows, columns } = parseRows(raw);
-  const metricCols = columns.filter((c) => !STRUCTURAL_KEYS.has(c));
-
-  const runRows = rows.filter((r) => matchesRun(r, run));
-  const present = new Set();
-  for (const row of runRows) {
-    for (const col of metricCols) {
-      if (row[col] !== null && row[col] !== undefined) {
-        present.add(col);
-      }
-    }
-  }
-  return [...present];
+  const { rows } = parseRows(raw);
+  return presentPayloadKeys(rows.filter((r) => matchesRun(r, run)));
 }
 
 function isScalarMetricValue(value) {
@@ -217,8 +220,7 @@ export async function getLogs(_project, run, options = {}, requestOptions = {}) 
 
   return runRows.map((row) => {
     const entry = {};
-    for (const [key, value] of Object.entries(row)) {
-      if (STRUCTURAL_KEYS.has(key)) continue;
+    for (const [key, value] of payloadEntries(row, STRUCTURAL_KEYS)) {
       if (value === null || value === undefined) continue;
       if (scalarOnly) {
         if (isScalarMetricValue(value)) {
@@ -426,10 +428,11 @@ export async function getRunSummary(_project, run) {
   );
   if (cfgRow) {
     runConfig = {};
-    for (const [key, value] of Object.entries(cfgRow)) {
-      if (key !== "id" && key !== "run_name" && key !== "created_at") {
-        runConfig[key] = value;
-      }
+    for (const [key, value] of payloadEntries(
+      cfgRow,
+      RUN_SUMMARY_CONFIG_STRUCTURAL_KEYS,
+    )) {
+      runConfig[key] = value;
     }
   }
 
@@ -450,19 +453,8 @@ export async function getAlerts() {
 
 export async function getSystemMetricsForRun(_project, run) {
   const raw = await getSystemData();
-  const { rows, columns } = parseRows(raw);
-  const metricCols = columns.filter((c) => !STRUCTURAL_KEYS.has(c));
-
-  const runRows = rows.filter((r) => matchesRun(r, run));
-  const present = new Set();
-  for (const row of runRows) {
-    for (const col of metricCols) {
-      if (row[col] !== null && row[col] !== undefined) {
-        present.add(col);
-      }
-    }
-  }
-  return [...present];
+  const { rows } = parseRows(raw);
+  return presentPayloadKeys(rows.filter((r) => matchesRun(r, run)));
 }
 
 export async function getSystemLogs(_project, run, requestOptions = {}) {
@@ -473,8 +465,7 @@ export async function getSystemLogs(_project, run, requestOptions = {}) {
 
   return runRows.map((row) => {
     const entry = {};
-    for (const [key, value] of Object.entries(row)) {
-      if (STRUCTURAL_KEYS.has(key)) continue;
+    for (const [key, value] of payloadEntries(row, STRUCTURAL_KEYS)) {
       if (value === null || value === undefined) continue;
       entry[key] = value;
     }
@@ -494,8 +485,7 @@ export async function getSnapshot(_project, run, step) {
 
   const result = {};
   for (const row of runRows) {
-    for (const [key, value] of Object.entries(row)) {
-      if (STRUCTURAL_KEYS.has(key)) continue;
+    for (const [key, value] of payloadEntries(row, STRUCTURAL_KEYS)) {
       if (value === null || value === undefined) continue;
       if (!result[key]) result[key] = [];
       result[key].push({
@@ -550,8 +540,7 @@ const MARKDOWN_TYPES = new Set(["trackio.markdown"]);
 const HISTOGRAM_TYPES = new Set(["trackio.histogram"]);
 
 function rowHasScalarMetric(row) {
-  for (const [key, value] of Object.entries(row)) {
-    if (STRUCTURAL_KEYS.has(key)) continue;
+  for (const [, value] of payloadEntries(row, STRUCTURAL_KEYS)) {
     if (value === null || value === undefined) continue;
     if (isScalarMetricValue(value)) return true;
   }
@@ -559,8 +548,7 @@ function rowHasScalarMetric(row) {
 }
 
 function rowHasTypedValue(row, types) {
-  for (const [key, value] of Object.entries(row)) {
-    if (STRUCTURAL_KEYS.has(key)) continue;
+  for (const [, value] of payloadEntries(row, STRUCTURAL_KEYS)) {
     if (value == null) continue;
     let parsed = value;
     if (typeof parsed === "string" && parsed.startsWith("{") && parsed.includes("_type")) {
@@ -906,7 +894,6 @@ export async function getProjectFiles() {
 }
 
 export async function getRunConfigs() {
-  const CONFIG_STRUCTURAL_KEYS = new Set(["id", "run_id", "run_name", "created_at"]);
   const cfgRaw = await getConfigsData().catch(() => null);
   if (!cfgRaw) return {};
   const { rows } = parseRows(cfgRaw);
@@ -915,8 +902,7 @@ export async function getRunConfigs() {
     const runName = row.run_name;
     if (!runName) continue;
     const cfg = {};
-    for (const [key, value] of Object.entries(row)) {
-      if (CONFIG_STRUCTURAL_KEYS.has(key)) continue;
+    for (const [key, value] of payloadEntries(row, CONFIG_STRUCTURAL_KEYS)) {
       if (value !== null && value !== undefined) cfg[key] = value;
     }
     result[row.run_id ?? runName] = cfg;

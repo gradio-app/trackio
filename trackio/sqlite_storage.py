@@ -565,6 +565,7 @@ class SQLiteStorage:
 
     _PARQUET_METADATA_KEY = b"trackio"
     _PARQUET_KEY_PREFIX = "__trackio_key__"
+    _PARQUET_NULL_KEYS_COLUMN = "__trackio_null_keys__"
     _PARQUET_JSON_COLUMNS: dict[str, str] = {
         "metrics": "metrics",
         "system_metrics": "metrics",
@@ -1455,12 +1456,17 @@ class SQLiteStorage:
     @staticmethod
     def _flatten_json_rows(
         rows: list[dict[str, object]], table: str
-    ) -> tuple[list[dict[str, object]], dict[str, str]]:
+    ) -> tuple[list[dict[str, object]], dict[str, Any]]:
         """Expands the table's JSON column into one parquet column per key.
 
         A key that collides with a structural column is written under an
-        escaped column name. Returns the flat rows and a mapping from every
-        payload column name to the key it holds."""
+        escaped column name. A key whose value is an explicit null is left
+        out of the row's cells and named in a per-row list column instead, so
+        a null cell always means the row did not have the key. Returns the
+        flat rows and the layout `_write_parquet_rows` records in the file:
+        `payload_columns` maps every payload column name to the key it holds,
+        `null_keys_column` names the list column, or is None when no row has
+        an explicit null."""
         json_col = SQLiteStorage._PARQUET_JSON_COLUMNS[table]
         reserved = set(SQLiteStorage._PARQUET_STRUCTURAL_COLUMNS[table])
         reserved.add(json_col)
@@ -1489,29 +1495,46 @@ class SQLiteStorage:
                 column += "_"
             taken.add(column)
             key_to_column[key] = column
+        null_keys_column = SQLiteStorage._PARQUET_NULL_KEYS_COLUMN
+        while null_keys_column in taken:
+            null_keys_column += "_"
+        has_null_keys = False
         flattened_rows = []
         for row, decoded in zip(rows, decoded_rows):
             flat_row = {key: value for key, value in row.items() if key != json_col}
+            null_keys = []
             for key, value in decoded.items():
-                flat_row[key_to_column[str(key)]] = value
+                if value is None:
+                    null_keys.append(str(key))
+                else:
+                    flat_row[key_to_column[str(key)]] = value
+            if null_keys:
+                flat_row[null_keys_column] = null_keys
+                has_null_keys = True
             flattened_rows.append(flat_row)
-        payload_columns = {column: key for key, column in key_to_column.items()}
-        return flattened_rows, payload_columns
+        layout = {
+            "payload_columns": {column: key for key, column in key_to_column.items()},
+            "null_keys_column": null_keys_column if has_null_keys else None,
+        }
+        return flattened_rows, layout
 
     @staticmethod
     def _write_parquet_rows(
         parquet_path: Path,
         rows: list[dict[str, object]],
-        payload_columns: dict[str, str] | None = None,
+        layout: dict[str, Any] | None = None,
     ) -> None:
-        """Writes rows to parquet. When `payload_columns` is given (the rows
-        came from `_flatten_json_rows`), a payload column whose values do not
-        share one Arrow type is stored as JSON strings, and the escaped and
-        JSON-encoded columns are recorded in the file's schema metadata so
-        `import_from_parquet` can restore them."""
+        """Writes rows to parquet. When `layout` is given (the rows came from
+        `_flatten_json_rows`), a payload column whose values do not share one
+        Arrow type is stored as JSON strings, and the escaped columns, the
+        JSON-encoded columns and the explicit-null list column are recorded in
+        the file's schema metadata so readers can restore them."""
         if not rows:
             return
         pa, _ = SQLiteStorage._require_pyarrow()
+        payload_columns: dict[str, str] | None = (
+            None if layout is None else layout["payload_columns"]
+        )
         column_names: list[str] = []
         seen_columns: set[str] = set()
         for row in rows:
@@ -1549,6 +1572,7 @@ class SQLiteStorage:
                     if column != key
                 },
                 "json_columns": json_columns,
+                "null_keys_column": cast("dict[str, Any]", layout)["null_keys_column"],
             }
             table = table.replace_schema_metadata(
                 {SQLiteStorage._PARQUET_METADATA_KEY: orjson.dumps(metadata)}
@@ -1615,12 +1639,16 @@ class SQLiteStorage:
         metadata: dict[str, Any] | None = None,
     ) -> list[dict[str, object]]:
         """Folds flattened parquet rows back into the table's JSON column. A
-        null payload cell means the row never logged that key, so it is left
-        out rather than restored as None."""
+        null payload cell means the row never had that key, so it is left out
+        rather than restored as None; keys that were explicitly null are
+        restored from the file's null-keys column. Files written before the
+        schema metadata existed cannot tell the two apart, and their null
+        cells are treated as absent."""
         json_col = SQLiteStorage._PARQUET_JSON_COLUMNS[table]
         structural_cols = SQLiteStorage._PARQUET_STRUCTURAL_COLUMNS[table]
         key_columns: dict[str, str] = (metadata or {}).get("key_columns", {})
         json_columns = set((metadata or {}).get("json_columns", []))
+        null_keys_column = (metadata or {}).get("null_keys_column")
         sql_rows = []
         for row in rows:
             sql_row = {col: row.get(col) for col in structural_cols}
@@ -1632,6 +1660,10 @@ class SQLiteStorage:
                 payload = {}
                 for column, value in row.items():
                     if value is None:
+                        continue
+                    if column == null_keys_column:
+                        for key in cast("list[str]", value):
+                            payload[key] = None
                         continue
                     if column in key_columns:
                         key = key_columns[column]
@@ -1687,8 +1719,8 @@ class SQLiteStorage:
         if not rows:
             SQLiteStorage._clear_parquet_rows(parquet_path)
             return
-        flat_rows, payload_columns = SQLiteStorage._flatten_json_rows(rows, table)
-        SQLiteStorage._write_parquet_rows(parquet_path, flat_rows, payload_columns)
+        flat_rows, layout = SQLiteStorage._flatten_json_rows(rows, table)
+        SQLiteStorage._write_parquet_rows(parquet_path, flat_rows, layout)
 
     @staticmethod
     def _export_project_to_parquet(db_path: Path) -> None:
@@ -1773,20 +1805,16 @@ class SQLiteStorage:
 
         metrics_rows = SQLiteStorage._read_table_rows(db_path, "metrics")
         if metrics_rows:
-            flat, payload_columns = SQLiteStorage._flatten_json_rows(
-                metrics_rows, "metrics"
-            )
+            flat, layout = SQLiteStorage._flatten_json_rows(metrics_rows, "metrics")
             SQLiteStorage._write_parquet_rows(
-                output_dir / "metrics.parquet", flat, payload_columns
+                output_dir / "metrics.parquet", flat, layout
             )
 
         sys_rows = SQLiteStorage._read_table_rows(db_path, "system_metrics")
         if sys_rows:
-            flat, payload_columns = SQLiteStorage._flatten_json_rows(
-                sys_rows, "system_metrics"
-            )
+            flat, layout = SQLiteStorage._flatten_json_rows(sys_rows, "system_metrics")
             SQLiteStorage._write_parquet_rows(
-                aux_dir / "system_metrics.parquet", flat, payload_columns
+                aux_dir / "system_metrics.parquet", flat, layout
             )
 
         trace_rows = SQLiteStorage._read_table_rows(db_path, "traces")
@@ -1798,12 +1826,8 @@ class SQLiteStorage:
 
         configs_rows = SQLiteStorage._read_table_rows(db_path, "configs")
         if configs_rows:
-            flat, payload_columns = SQLiteStorage._flatten_json_rows(
-                configs_rows, "configs"
-            )
-            SQLiteStorage._write_parquet_rows(
-                aux_dir / "configs.parquet", flat, payload_columns
-            )
+            flat, layout = SQLiteStorage._flatten_json_rows(configs_rows, "configs")
+            SQLiteStorage._write_parquet_rows(aux_dir / "configs.parquet", flat, layout)
 
         for table in SQLiteStorage._ARTIFACT_PARQUET_TABLES:
             artifact_rows = SQLiteStorage._read_table_rows(db_path, table)

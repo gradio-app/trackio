@@ -229,3 +229,62 @@ def test_unreadable_table_keeps_previous_export(storage, monkeypatch):
     SQLiteStorage.export_to_parquet()
 
     assert pq.read_metadata(parquet_path).num_rows == 1
+
+
+def test_explicit_null_values_round_trip(storage):
+    SQLiteStorage.bulk_log(
+        "proj",
+        "run1",
+        [{"loss": 1.0, "note": None}, {"acc": 0.9}, {"loss": None, "acc": None}],
+        config={"nullable": None, "control": 7},
+    )
+    SQLiteStorage.bulk_log("proj", "run2", [{"loss": 2.0}], config={"depth": 3})
+    logs_before = SQLiteStorage.get_logs("proj", "run1")
+    configs_before = {
+        run: SQLiteStorage.get_run_config("proj", run) for run in ("run1", "run2")
+    }
+    assert logs_before[0]["note"] is None
+    assert configs_before["run1"]["nullable"] is None
+
+    SQLiteStorage.export_to_parquet()
+    _restart("proj")
+
+    logs_after = SQLiteStorage.get_logs("proj", "run1")
+    configs_after = {
+        run: SQLiteStorage.get_run_config("proj", run) for run in ("run1", "run2")
+    }
+    assert logs_after == logs_before
+    assert "note" not in logs_after[1]
+    assert configs_after == configs_before
+    assert "nullable" not in configs_after["run2"]
+    assert "depth" not in configs_after["run1"]
+
+
+def test_null_keys_column_only_written_when_needed(storage):
+    SQLiteStorage.log(project="plain", run="run", metrics={"loss": 0.5})
+    SQLiteStorage.log(project="plain", run="run", metrics={"acc": 0.9})
+    SQLiteStorage.log(
+        project="nulls",
+        run="run",
+        metrics={"loss": None, "__trackio_null_keys__": 1},
+    )
+    before = SQLiteStorage.get_logs("nulls", "run")
+
+    SQLiteStorage.export_to_parquet()
+
+    plain = pq.read_schema(
+        SQLiteStorage.get_project_db_path("plain").with_suffix(".parquet")
+    )
+    assert plain.names == [
+        "id",
+        "run_id",
+        "timestamp",
+        "run_name",
+        "step",
+        "log_id",
+        "space_id",
+        "loss",
+        "acc",
+    ]
+    _restart("nulls")
+    assert SQLiteStorage.get_logs("nulls", "run") == before
