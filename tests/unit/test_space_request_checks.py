@@ -315,7 +315,7 @@ def test_hub_outage_during_sign_in_check_fails_closed(space_client, monkeypatch)
     response = space_client.post(
         "/api/delete_run",
         json={"project": "proj", "run": "run"},
-        headers={**OWNER_COOKIE, "X-Trackio-Write-Token": server.write_token},
+        headers=OWNER_COOKIE,
     )
 
     assert response.status_code == 500
@@ -353,3 +353,149 @@ def test_json_content_type_guard_applies_with_bearer_and_cookie(
 
     assert response.status_code == 415
     assert SQLiteStorage.get_runs("proj") == ["run"]
+
+
+def _fail_bearer_check(monkeypatch, status_code=503):
+    calls = []
+
+    def auth_check(*args, **kwargs):
+        calls.append(kwargs.get("token"))
+        raise _hub_error(status_code)
+
+    monkeypatch.setattr(server.HfApi, "auth_check", auth_check)
+    server.check_hf_token_has_write_access.cache_clear()
+    return calls
+
+
+def _fail_any_hub_call(monkeypatch):
+    calls = []
+
+    def unexpected(*args, **kwargs):
+        calls.append(args)
+        raise _hub_error(503)
+
+    monkeypatch.setattr(server.HfApi, "auth_check", unexpected)
+    monkeypatch.setattr(server.HfApi, "whoami", unexpected)
+    server.check_hf_token_has_write_access.cache_clear()
+    return calls
+
+
+def _delete_run(client, headers):
+    return client.post(
+        "/api/delete_run", json={"project": "proj", "run": "run"}, headers=headers
+    )
+
+
+def test_valid_write_token_is_accepted_while_bearer_hub_check_errors(
+    space_client, monkeypatch
+):
+    hub_calls = _fail_bearer_check(monkeypatch)
+    SQLiteStorage.bulk_log("proj", "run", [{"loss": 1.0}], steps=[0])
+    headers = {**WRITE_BEARER, "X-Trackio-Write-Token": server.write_token}
+
+    assert _mutation_status(space_client, headers=headers) == {
+        "spaces": True,
+        "allowed": True,
+        "auth": "write_token",
+    }
+    deleted = _delete_run(space_client, headers)
+
+    assert deleted.status_code == 200
+    assert SQLiteStorage.get_runs("proj") == []
+    assert hub_calls == []
+
+
+@pytest.mark.parametrize(
+    "extra_headers", [{}, WRITE_BEARER, OWNER_COOKIE, {**WRITE_BEARER, **OWNER_COOKIE}]
+)
+def test_valid_write_token_is_accepted_without_a_hub_call(
+    space_client, monkeypatch, extra_headers
+):
+    hub_calls = _fail_any_hub_call(monkeypatch)
+    SQLiteStorage.bulk_log("proj", "run", [{"loss": 1.0}], steps=[0])
+    headers = {**extra_headers, "X-Trackio-Write-Token": server.write_token}
+
+    assert _mutation_status(space_client, headers=headers)["auth"] == "write_token"
+    deleted = _delete_run(space_client, headers)
+
+    assert deleted.status_code == 200
+    assert SQLiteStorage.get_runs("proj") == []
+    assert hub_calls == []
+
+
+@pytest.mark.parametrize(
+    "write_token_headers",
+    [{}, {"X-Trackio-Write-Token": "wrong"}, {"X-Trackio-Write-Token": ""}],
+)
+@pytest.mark.parametrize("hub_headers", [WRITE_BEARER, OWNER_COOKIE])
+def test_hub_error_fails_closed_without_a_valid_write_token(
+    space_client, monkeypatch, write_token_headers, hub_headers
+):
+    hub_calls = _fail_any_hub_call(monkeypatch)
+    SQLiteStorage.bulk_log("proj", "run", [{"loss": 1.0}], steps=[0])
+    headers = {**hub_headers, **write_token_headers}
+
+    status = space_client.post("/api/get_run_mutation_status", json={}, headers=headers)
+    denied = _delete_run(space_client, headers)
+
+    assert status.status_code == 500
+    assert denied.status_code == 500
+    assert SQLiteStorage.get_runs("proj") == ["run"]
+    assert len(hub_calls) == 2
+
+
+def test_invalid_write_token_alone_is_rejected(space_client, monkeypatch):
+    hub_calls = _fail_any_hub_call(monkeypatch)
+    SQLiteStorage.bulk_log("proj", "run", [{"loss": 1.0}], steps=[0])
+    headers = {"X-Trackio-Write-Token": "wrong"}
+
+    assert _mutation_status(space_client, headers=headers) == {
+        "spaces": True,
+        "allowed": False,
+        "auth": "none",
+    }
+    denied = _delete_run(space_client, headers)
+
+    assert denied.status_code == 400
+    assert SQLiteStorage.get_runs("proj") == ["run"]
+    assert hub_calls == []
+
+
+def test_bearer_with_write_access_is_checked_against_the_hub_without_a_write_token(
+    space_client, monkeypatch
+):
+    seen = []
+
+    def auth_check(repo_id, **kwargs):
+        seen.append((repo_id, kwargs.get("token"), kwargs.get("write")))
+
+    monkeypatch.setattr(server.HfApi, "auth_check", auth_check)
+    server.check_hf_token_has_write_access.cache_clear()
+    SQLiteStorage.bulk_log("proj", "run", [{"loss": 1.0}], steps=[0])
+
+    deleted = _delete_run(space_client, WRITE_BEARER)
+
+    assert deleted.status_code == 200
+    assert SQLiteStorage.get_runs("proj") == []
+    assert seen == [("owner/demo", "hf_write", True)]
+    server.check_hf_token_has_write_access.cache_clear()
+
+
+def test_json_content_type_guard_applies_to_a_write_token_cookie(
+    space_client, monkeypatch
+):
+    hub_calls = _fail_any_hub_call(monkeypatch)
+    SQLiteStorage.bulk_log("proj", "run", [{"loss": 1.0}], steps=[0])
+
+    response = space_client.post(
+        "/api/delete_run",
+        content='{"project": "proj", "run": "run"}',
+        headers={
+            "Cookie": f"trackio_write_token={server.write_token}",
+            "Content-Type": "text/plain",
+        },
+    )
+
+    assert response.status_code == 415
+    assert SQLiteStorage.get_runs("proj") == ["run"]
+    assert hub_calls == []

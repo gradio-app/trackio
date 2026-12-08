@@ -553,14 +553,19 @@ def _space_write_auth(
 ) -> tuple[str | None, dict[str, PermissionError]]:
     """
     Resolves which credential on the request grants write access to this Space.
-    Credentials are tried in order: Authorization Bearer token, Hugging Face
-    sign-in, then write_token. A credential without write access does not block
-    a later one that has it.
+    Credentials are tried in order: write_token, Authorization Bearer token,
+    then Hugging Face sign-in. The write_token is checked first because it is
+    verified locally, so a valid one grants access without any request to the
+    Hub and keeps working when the Hub is unreachable. A credential without
+    write access does not block a later one that has it, but a Hub check that
+    fails for any other reason propagates and the request is rejected.
 
     Returns the name of the first credential that grants access (or None), and
     the PermissionError raised by each credential that was tried and failed.
     """
     errors: dict[str, PermissionError] = {}
+    if check_write_access(request, write_token):
+        return "write_token", errors
     bearer_token = _authorization_bearer_token(request)
     if bearer_token is not None:
         try:
@@ -575,8 +580,6 @@ def _space_write_auth(
             return "oauth", errors
         except PermissionError as e:
             errors["oauth"] = e
-    if check_write_access(request, write_token):
-        return "write_token", errors
     return None, errors
 
 
