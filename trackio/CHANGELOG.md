@@ -1,5 +1,19 @@
 # trackio
 
+## 0.47.0
+
+### Features
+
+- [#780](https://github.com/gradio-app/trackio/pull/780) [`bfa9ae6`](https://github.com/gradio-app/trackio/commit/bfa9ae66a5ca852f986163535d106e2db61a1429) - Redact prefixed secret names in traces, escape starter dashboard output and restrict logbook link schemes.  Thanks @abidlabs!
+- [#779](https://github.com/gradio-app/trackio/pull/779) [`1877d20`](https://github.com/gradio-app/trackio/commit/1877d2035a11d42cfbbc810eef6051609ed45341) - Show the step before the run name on media cards so long run names don't hide it.  Thanks @abidlabs!
+- [#778](https://github.com/gradio-app/trackio/pull/778) [`ba926f0`](https://github.com/gradio-app/trackio/commit/ba926f0a711272adcdf85ee32a2878d2e675954a) - Accept Hugging Face Bearer tokens for deleting and renaming runs on Spaces.  Thanks @abidlabs!
+- [#781](https://github.com/gradio-app/trackio/pull/781) [`9f8381c`](https://github.com/gradio-app/trackio/commit/9f8381cbc6f82378981a90200508f1400bf4632c) - Fix parquet export crash on mixed-type metrics, lossy round trip, and deleted runs coming back.  Thanks @abidlabs!
+- [#782](https://github.com/gradio-app/trackio/pull/782) [`6b1e1e4`](https://github.com/gradio-app/trackio/commit/6b1e1e4759e0fd9b8cc81b7ea8d60123f8f6c023) - Fix data that silently never reaches the server: locked writes, config and alert replay, hidden server errors.  Thanks @abidlabs!
+
+### Fixes
+
+- [#773](https://github.com/gradio-app/trackio/pull/773) [`8cb0172`](https://github.com/gradio-app/trackio/commit/8cb017211d0b6d27f471cf4d2acb6e1bd63a6aa0) - `trackio skills add` installs the skill and `/logbook` command bundled with the installed trackio instead of downloading them from GitHub `main`.  Thanks @znation!
+
 ## 0.46.0
 
 ### Features
