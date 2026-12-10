@@ -549,12 +549,12 @@ def assert_can_write_metrics(request: Request, hf_token: str | None) -> None:
 
 
 def _space_write_auth(
-    request: Request,
+    request: Request, hf_token: str | None = None
 ) -> tuple[str | None, dict[str, PermissionError]]:
     errors: dict[str, PermissionError] = {}
     if check_write_access(request, write_token):
         return "write_token", errors
-    bearer_token = _authorization_bearer_token(request)
+    bearer_token = hf_token or _authorization_bearer_token(request)
     if bearer_token is not None:
         try:
             check_hf_token_has_write_access(bearer_token)
@@ -571,40 +571,39 @@ def _space_write_auth(
     return None, errors
 
 
-def _assert_space_write_auth(request: Request, missing_message: str) -> None:
-    auth, errors = _space_write_auth(request)
+def _assert_write_auth(
+    request: Request,
+    local_message: str,
+    space_message: str,
+    hf_token: str | None = None,
+) -> None:
+    if not on_spaces():
+        if check_write_access(request, write_token):
+            return
+        raise TrackioAPIError(local_message)
+    auth, errors = _space_write_auth(request, hf_token)
     if auth is not None:
         return
     for error in errors.values():
         raise TrackioAPIError(str(error)) from error
-    raise TrackioAPIError(missing_message)
+    raise TrackioAPIError(space_message)
 
 
 def assert_can_stage_upload(request: Request) -> None:
-    if not on_spaces():
-        if check_write_access(request, write_token):
-            return
-        raise TrackioAPIError(
-            "A write_token is required to upload files to this server. "
-            "Use the write-access URL from trackio.show(), set TRACKIO_WRITE_TOKEN, "
-            "or send header X-Trackio-Write-Token."
-        )
-    _assert_space_write_auth(
+    _assert_write_auth(
         request,
+        "A write_token is required to upload files to this server. "
+        "Use the write-access URL from trackio.show(), set TRACKIO_WRITE_TOKEN, "
+        "or send header X-Trackio-Write-Token.",
         "Sign in with Hugging Face to upload files, or use a link that includes the write_token query parameter.",
     )
 
 
 def assert_can_mutate_runs(request: Request) -> None:
-    if not on_spaces():
-        if check_write_access(request, write_token):
-            return
-        raise TrackioAPIError(
-            "A write_token is required to delete or rename runs. "
-            "Open the dashboard using the link that includes the write_token query parameter."
-        )
-    _assert_space_write_auth(
+    _assert_write_auth(
         request,
+        "A write_token is required to delete or rename runs. "
+        "Open the dashboard using the link that includes the write_token query parameter.",
         "Sign in with Hugging Face to delete or rename runs. You need write access to this Space, "
         "pass a Hugging Face token with write access as an Authorization: Bearer header, "
         "or open the dashboard using a link that includes the write_token query parameter.",
@@ -1475,32 +1474,14 @@ def rename_run(
 
 
 def assert_can_force_sync(request: Request, hf_token: str | None) -> None:
-    if not on_spaces():
-        if check_write_access(request, write_token):
-            return
-        raise TrackioAPIError(
-            "A write_token is required to trigger a sync on this server. "
-            "Use the write-access URL from trackio.show(), set TRACKIO_WRITE_TOKEN, "
-            "or send header X-Trackio-Write-Token."
-        )
-    if hf_token:
-        try:
-            check_hf_token_has_write_access(hf_token)
-        except PermissionError as e:
-            raise TrackioAPIError(str(e)) from e
-        return
-    oauth_token = _hf_access_token(request)
-    if oauth_token is not None:
-        try:
-            check_oauth_token_has_write_access(oauth_token)
-        except PermissionError as e:
-            raise TrackioAPIError(str(e)) from e
-        return
-    if check_write_access(request, write_token):
-        return
-    raise TrackioAPIError(
+    _assert_write_auth(
+        request,
+        "A write_token is required to trigger a sync on this server. "
+        "Use the write-access URL from trackio.show(), set TRACKIO_WRITE_TOKEN, "
+        "or send header X-Trackio-Write-Token.",
         "Write access to this Space is required to trigger a sync. Pass a Hugging "
-        "Face token with write access, or sign in with Hugging Face."
+        "Face token with write access, or sign in with Hugging Face.",
+        hf_token,
     )
 
 
