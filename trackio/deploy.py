@@ -869,6 +869,17 @@ def sync_incremental(
                 )
             SQLiteStorage.clear_pending_system_logs(project, pending_sys["ids"])
 
+        pending_alerts = SQLiteStorage.get_pending_alerts(project, space_id=space_id)
+        if pending_alerts:
+            alerts = pending_alerts["alerts"]
+            for i in range(0, len(alerts), SYNC_BATCH_SIZE):
+                client.predict(
+                    api_name="/bulk_alert",
+                    alerts=alerts[i : i + SYNC_BATCH_SIZE],
+                    hf_token=hf_token,
+                )
+            SQLiteStorage.clear_pending_alerts(project, pending_alerts["ids"])
+
         _replay_pending_uploads(project, client, hf_token, space_id=space_id)
     else:
         all_logs = SQLiteStorage.get_all_logs_for_sync(project)

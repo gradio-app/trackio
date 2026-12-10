@@ -528,6 +528,7 @@ class Run:
         if self._storage_mode == "jsonl":
             self._write_records_to_local_inbox(records, "write-alerts-fragment")
             return
+        pending_for = None if self._is_local else self._remote_storage_key
         try:
             alerts_by_run: dict[tuple, dict] = {}
             for entry in alerts:
@@ -560,7 +561,10 @@ class Run:
                     steps=data["steps"],
                     timestamps=data["timestamps"],
                     alert_ids=data["alert_ids"] if has_alert_ids else None,
+                    space_id=pending_for,
                 )
+            if pending_for is not None:
+                self._has_local_buffer = True
         except Exception as e:
             self._warn_once(
                 "write-alerts-to-sqlite",
@@ -825,6 +829,17 @@ class Run:
                     self.project, buffered_sys["ids"]
                 )
 
+            buffered_alerts = SQLiteStorage.get_pending_alerts(
+                self.project, space_id=self._remote_storage_key
+            )
+            if buffered_alerts:
+                self._client.predict(
+                    api_name="/bulk_alert",
+                    alerts=buffered_alerts["alerts"],
+                    hf_token=self._hf_token_for_remote(),
+                )
+                SQLiteStorage.clear_pending_alerts(self.project, buffered_alerts["ids"])
+
             buffered_uploads = SQLiteStorage.get_pending_uploads(
                 self.project, space_id=self._remote_storage_key
             )
@@ -1066,6 +1081,19 @@ class Run:
                     self.project, pending_sys["ids"]
                 )
                 self._spilled_system_ids.update(pending_sys["ids"])
+
+            pending_alerts = SQLiteStorage.get_pending_alerts(
+                self.project, space_id=self._remote_storage_key
+            )
+            if pending_alerts:
+                self._fragment_writer.write_to_bucket(
+                    [
+                        fragments.alert_record(entry)
+                        for entry in pending_alerts["alerts"]
+                    ],
+                    self._bucket_id,
+                )
+                SQLiteStorage.clear_pending_alerts(self.project, pending_alerts["ids"])
 
             self._flush_pending_uploads_to_bucket()
 

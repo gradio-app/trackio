@@ -12,7 +12,6 @@ import sqlite3
 import threading
 import time
 import warnings
-from collections import deque
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -34,7 +33,7 @@ from trackio.asgi_app import (
     create_trackio_starlette_app,
 )
 from trackio.console import DEFAULT_MAX_CHARS, read_console_output
-from trackio.exceptions import TrackioAPIError
+from trackio.exceptions import TrackioAPIError, TrackioUnavailableError
 from trackio.media import get_project_media_path
 from trackio.registry_bucket import BucketRegistryStorage
 from trackio.registry_storage import RegistryStorage, validate_registry_name
@@ -121,11 +120,7 @@ HfApi = hf.HfApi()
 
 logger = logging.getLogger("trackio")
 
-_write_queue: deque[tuple[str, Any]] = deque()
-_flush_thread: threading.Thread | None = None
-_flush_lock = threading.Lock()
-_FLUSH_INTERVAL = 2.0
-_MAX_RETRIES = 30
+_RETRYABLE_WRITE_ERRORS = ("locked", "busy", "disk i/o error", "readonly")
 
 _LOGS_BATCH_MAX_RUNS = 64
 _LOGS_BATCH_MAX_POINTS = 10_000
@@ -212,55 +207,15 @@ def _normalize_bool_param(value: Any, name: str) -> bool:
     raise TrackioAPIError(f"{name} must be a boolean")
 
 
-def _enqueue_write(kind: str, payload: Any) -> None:
-    _write_queue.append((kind, payload))
-    _ensure_flush_thread()
-
-
-def _ensure_flush_thread() -> None:
-    global _flush_thread
-    with _flush_lock:
-        if _flush_thread is not None and _flush_thread.is_alive():
-            return
-        _flush_thread = threading.Thread(target=_flush_loop, daemon=True)
-        _flush_thread.start()
-
-
-def _flush_loop() -> None:
-    retries = 0
-    while _write_queue and retries < _MAX_RETRIES:
-        kind, payload = _write_queue[0]
-        try:
-            if kind == "bulk_log":
-                SQLiteStorage.bulk_log(**payload)
-            elif kind == "bulk_log_system":
-                SQLiteStorage.bulk_log_system(**payload)
-            elif kind == "bulk_alert":
-                SQLiteStorage.bulk_alert(**payload)
-            _write_queue.popleft()
-            retries = 0
-        except sqlite3.OperationalError as e:
-            msg = str(e).lower()
-            if "disk i/o error" in msg or "readonly" in msg:
-                retries += 1
-                logger.warning(
-                    "write queue: flush failed (%s), retry %d/%d",
-                    e,
-                    retries,
-                    _MAX_RETRIES,
-                )
-                time.sleep(min(_FLUSH_INTERVAL * retries, 15.0))
-            else:
-                logger.error("write queue: non-retryable error (%s), dropping entry", e)
-                _write_queue.popleft()
-                retries = 0
-    if _write_queue:
-        logger.error(
-            "write queue: giving up after %d retries, %d entries dropped",
-            _MAX_RETRIES,
-            len(_write_queue),
-        )
-        _write_queue.clear()
+def _write_batch(kind: str, payload: Any) -> None:
+    try:
+        getattr(SQLiteStorage, kind)(**payload)
+    except sqlite3.OperationalError as e:
+        if any(marker in str(e).lower() for marker in _RETRYABLE_WRITE_ERRORS):
+            raise TrackioUnavailableError(
+                f"Could not store this batch yet ({e}); retry later."
+            ) from e
+        raise
 
 
 write_token = os.environ.get("TRACKIO_WRITE_TOKEN") or secrets.token_urlsafe(32)
@@ -949,10 +904,7 @@ def bulk_log(
             config=data["config"],
             log_ids=data["log_ids"] if has_log_ids else None,
         )
-        try:
-            SQLiteStorage.bulk_log(**payload)
-        except sqlite3.OperationalError:
-            _enqueue_write("bulk_log", payload)
+        _write_batch("bulk_log", payload)
 
 
 def bulk_log_system(
@@ -981,10 +933,7 @@ def bulk_log_system(
             timestamps=data["timestamps"],
             log_ids=data["log_ids"] if has_log_ids else None,
         )
-        try:
-            SQLiteStorage.bulk_log_system(**payload)
-        except sqlite3.OperationalError:
-            _enqueue_write("bulk_log_system", payload)
+        _write_batch("bulk_log_system", payload)
 
 
 def bulk_alert(
@@ -1026,10 +975,7 @@ def bulk_alert(
             timestamps=data["timestamps"],
             alert_ids=data["alert_ids"] if has_alert_ids else None,
         )
-        try:
-            SQLiteStorage.bulk_alert(**payload)
-        except sqlite3.OperationalError:
-            _enqueue_write("bulk_alert", payload)
+        _write_batch("bulk_alert", payload)
 
 
 def get_alerts(
