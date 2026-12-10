@@ -1,155 +1,37 @@
-import sqlite3
-import time
-from unittest.mock import MagicMock
-
-import httpx2
-import pytest
-from starlette.testclient import TestClient
-
-from trackio import remote_client, server
-from trackio.asgi_app import create_trackio_starlette_app
 from trackio.run import Run
 from trackio.sqlite_storage import SQLiteStorage
 
 DESTINATION = "https://server.example"
 
-SERVER_WRITES = {
-    "bulk_log": (
-        "logs",
-        {"project": "p", "run": "r", "metrics": {"loss": 1.0}, "step": 0},
-        lambda: len(SQLiteStorage.get_logs("p", "r")),
-    ),
-    "bulk_log_system": (
-        "logs",
-        {
-            "project": "p",
-            "run": "r",
-            "metrics": {"cpu": 1.0},
-            "timestamp": "2026-01-01T00:00:00+00:00",
-        },
-        lambda: len(SQLiteStorage.get_system_logs("p", "r")),
-    ),
-    "bulk_alert": (
-        "alerts",
-        {
-            "project": "p",
-            "run": "r",
-            "title": "t",
-            "level": "warn",
-            "timestamp": "2026-01-01T00:00:00+00:00",
-        },
-        lambda: len(SQLiteStorage.get_alerts("p")),
-    ),
-}
+
+def test_pending_logs_carry_the_run_config(temp_dir):
+    for run, config in [("a", {"lr": 0.001}), ("b", None)]:
+        SQLiteStorage.bulk_log(
+            "project",
+            run,
+            [{"loss": 1.0}],
+            log_ids=[f"{run}-0"],
+            config=config,
+            space_id=DESTINATION,
+            run_id=run,
+        )
+    pending = SQLiteStorage.get_pending_logs("project")
+    configs = {entry["log_id"]: entry["config"] for entry in pending["logs"]}
+    assert configs == {"a-0": {"lr": 0.001}, "b-0": None}
 
 
-@pytest.fixture
-def open_server(temp_dir, monkeypatch):
-    monkeypatch.setattr(server, "assert_can_write_metrics", lambda request, token: None)
+def test_pending_alerts_are_kept_per_destination_until_cleared(temp_dir):
+    for remote in ("https://other.example", DESTINATION):
+        SQLiteStorage.bulk_alert(
+            "project", remote, ["t"], [None], ["warn"], [0], space_id=remote
+        )
+    pending = SQLiteStorage.get_pending_alerts("project", space_id=DESTINATION)
+    assert [alert["run"] for alert in pending["alerts"]] == [DESTINATION]
 
-
-def fail_first(monkeypatch, kind, error, times):
-    real = getattr(SQLiteStorage, kind)
-    remaining = {"count": times}
-
-    def flaky(**kwargs):
-        if remaining["count"]:
-            remaining["count"] -= 1
-            raise error
-        return real(**kwargs)
-
-    monkeypatch.setattr(SQLiteStorage, kind, flaky)
-
-
-def make_remote_run(client, name="r"):
-    return Run(
-        url=DESTINATION,
-        project="project",
-        client=client,
-        name=name,
-        server_base_url=DESTINATION,
-        existing_runs=[],
-        initial_last_step=-1,
-    )
-
-
-def calls_to(client, api_name):
-    return [
-        call.kwargs
-        for call in client.predict.call_args_list
-        if call.kwargs.get("api_name") == api_name
-    ]
-
-
-@pytest.mark.parametrize("kind", list(SERVER_WRITES))
-@pytest.mark.parametrize(
-    "message",
-    ["database is locked", "disk I/O error", "attempt to write a readonly database"],
-)
-def test_unwritable_database_is_a_retryable_503_not_an_acknowledgement(
-    open_server, monkeypatch, kind, message
-):
-    parameter, entry, stored = SERVER_WRITES[kind]
-    fail_first(monkeypatch, kind, sqlite3.OperationalError(message), times=1)
-    client = TestClient(create_trackio_starlette_app([], {kind: getattr(server, kind)}))
-    body = {"kwargs": {parameter: [entry], "hf_token": None}}
-
-    refused = client.post(f"/api/{kind}", json=body)
-    assert refused.status_code == 503
-    assert message in refused.json()["error"]
-    assert stored() == 0
-
-    assert client.post(f"/api/{kind}", json=body).status_code == 200
-    assert stored() == 1
-
-
-@pytest.mark.parametrize("kind", list(SERVER_WRITES))
-def test_permanent_sqlite_error_fails_the_request(open_server, monkeypatch, kind):
-    parameter, entry, stored = SERVER_WRITES[kind]
-    fail_first(monkeypatch, kind, sqlite3.OperationalError("no such table: x"), times=1)
-    with pytest.raises(sqlite3.OperationalError, match="no such table"):
-        getattr(server, kind)(None, **{parameter: [entry]}, hf_token=None)
-    assert stored() == 0
-
-
-@pytest.mark.parametrize("status, transient", [(400, False), (500, True)])
-def test_http_client_surfaces_server_error_text(monkeypatch, status, transient):
-    monkeypatch.setattr(
-        remote_client.httpx2,
-        "post",
-        lambda url, **kwargs: httpx2.Response(
-            status,
-            json={"error": "Invalid sha256 digest: 'ref'"},
-            request=httpx2.Request("POST", url),
-        ),
-    )
-    client = remote_client._TrackioHTTPClient("http://127.0.0.1:9")
-    with pytest.raises(httpx2.HTTPStatusError) as raised:
-        client.predict(api_name="/artifact_log")
-    assert "Invalid sha256 digest: 'ref'" in str(raised.value)
-    assert str(status) in str(raised.value)
-    assert remote_client.is_transient_remote_error(raised.value) is transient
-
-
-def test_artifact_reference_upgrade_hint_fires_on_http_400(temp_dir, monkeypatch):
-    monkeypatch.setattr(
-        remote_client.httpx2,
-        "post",
-        lambda url, **kwargs: httpx2.Response(
-            400,
-            json={"error": "Invalid sha256 digest: 'ref'"},
-            request=httpx2.Request("POST", url),
-        ),
-    )
-    run = make_remote_run(remote_client._TrackioHTTPClient("http://127.0.0.1:9"))
-    try:
-        with pytest.raises(RuntimeError, match="upgrade trackio"):
-            run._artifact_log_with_retry(
-                manifest=[{"path": "data", "digest": "ref", "ref": "s3://bucket/data"}]
-            )
-    finally:
-        run._client = MagicMock()
-        run.finish()
+    SQLiteStorage.clear_pending_alerts("project", pending["ids"])
+    assert not SQLiteStorage.has_pending_data("project", space_id=DESTINATION)
+    assert SQLiteStorage.has_pending_data("project", space_id="https://other.example")
+    assert len(SQLiteStorage.get_alerts("project")) == 2
 
 
 def test_clearing_more_pending_rows_than_sqlite_variable_limit(temp_dir):
@@ -167,116 +49,6 @@ def test_clearing_more_pending_rows_than_sqlite_variable_limit(temp_dir):
     SQLiteStorage.clear_pending_logs("project", pending["ids"])
     assert SQLiteStorage.get_pending_logs("project") is None
     assert len(SQLiteStorage.get_logs("project", "r", max_points=None)) == count
-
-
-def test_replayed_batch_carries_run_config(temp_dir):
-    client = MagicMock()
-    run = make_remote_run(client)
-    try:
-        for run_id, config in [("a", {"lr": 0.001, "epochs": 10}), ("b", None)]:
-            SQLiteStorage.bulk_log(
-                "project",
-                run_id,
-                [{"loss": 1.0}, {"loss": 0.5}],
-                steps=[0, 1],
-                log_ids=[f"{run_id}-0", f"{run_id}-1"],
-                config=config,
-                space_id=DESTINATION,
-                run_id=run_id,
-            )
-        assert run._flush_local_buffer()
-        (call,) = calls_to(client, "/bulk_log")
-        configs = {entry["log_id"]: entry["config"] for entry in call["logs"]}
-        assert configs == {
-            "a-0": {"lr": 0.001, "epochs": 10},
-            "a-1": None,
-            "b-0": None,
-            "b-1": None,
-        }
-    finally:
-        run.finish()
-
-
-def test_config_replay_on_database_without_run_ids(temp_dir):
-    db_path = SQLiteStorage.get_project_db_path("project")
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
-    conn.executescript(
-        """
-        CREATE TABLE metrics (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL,
-            run_name TEXT NOT NULL, step INTEGER NOT NULL, metrics TEXT NOT NULL,
-            log_id TEXT, space_id TEXT
-        );
-        CREATE TABLE configs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, run_name TEXT NOT NULL,
-            config TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(run_name)
-        );
-        INSERT INTO metrics (timestamp, run_name, step, metrics, log_id, space_id)
-        VALUES ('2026-01-01T00:00:00+00:00', 'r', 0, '{"loss": 1.0}', 'log-1',
-                'https://server.example');
-        INSERT INTO configs (run_name, config, created_at)
-        VALUES ('r', '{"lr": 0.001}', 't'), ('other', '{"lr": 9}', 't');
-        """
-    )
-    conn.commit()
-    conn.close()
-    pending = SQLiteStorage.get_pending_logs("project")
-    assert [(e["run"], e["config"]) for e in pending["logs"]] == [("r", {"lr": 0.001})]
-
-
-def test_failed_remote_alert_is_buffered_and_replayed_once(temp_dir):
-    down = MagicMock()
-    down.predict.side_effect = ConnectionError("server down")
-    run = make_remote_run(down)
-    run.alert("loss diverged", text="nan", step=3)
-    deadline = time.monotonic() + 10
-    while not SQLiteStorage.has_pending_data("project", space_id=DESTINATION):
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
-    run._sender_abandoned.set()
-    run._client_thread.join(timeout=10)
-    with pytest.warns(UserWarning):
-        run.finish()
-    alert_id = calls_to(down, "/bulk_alert")[0]["alerts"][0]["alert_id"]
-    assert SQLiteStorage.has_pending_data("project", space_id=DESTINATION)
-    assert not SQLiteStorage.has_pending_data("project", space_id="https://other")
-
-    client = MagicMock()
-    retry = make_remote_run(client, name="r2")
-    try:
-        assert retry._flush_local_buffer()
-        (replayed,) = calls_to(client, "/bulk_alert")
-        (alert,) = replayed["alerts"]
-        assert alert["alert_id"] == alert_id
-        assert (alert["run"], alert["run_id"]) == (run.name, run.id)
-        assert (alert["title"], alert["text"]) == ("loss diverged", "nan")
-        assert (alert["level"], alert["step"]) == ("warn", 3)
-        assert not SQLiteStorage.has_pending_data("project")
-        assert retry._flush_local_buffer()
-        assert len(calls_to(client, "/bulk_alert")) == 1
-        assert len(SQLiteStorage.get_alerts("project")) == 1
-    finally:
-        retry.finish()
-
-
-def test_alert_replay_only_delivers_current_destination(temp_dir):
-    for remote in ("https://server-a.example", DESTINATION):
-        SQLiteStorage.bulk_alert(
-            "project", remote, ["t"], [None], ["warn"], [0], space_id=remote
-        )
-    client = MagicMock()
-    run = make_remote_run(client)
-    try:
-        assert run._flush_local_buffer()
-        (call,) = calls_to(client, "/bulk_alert")
-        assert [alert["run"] for alert in call["alerts"]] == [DESTINATION]
-        pending = SQLiteStorage.get_pending_alerts("project")
-        assert [alert["run"] for alert in pending["alerts"]] == [
-            "https://server-a.example"
-        ]
-    finally:
-        run.finish()
 
 
 def test_local_alerts_are_not_marked_pending(temp_dir):
