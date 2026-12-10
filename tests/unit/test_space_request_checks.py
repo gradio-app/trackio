@@ -168,3 +168,59 @@ def test_force_sync_does_not_skip_the_dataset_import(space_client, monkeypatch):
     assert response.status_code == 200
     assert loads == [1]
     assert SQLiteStorage._dataset_import_attempted is False
+
+
+def _delete_run(client, headers):
+    return client.post(
+        "/api/delete_run", json={"project": "proj", "run": "run"}, headers=headers
+    )
+
+
+def test_bearer_token_needs_write_access_to_mutate_runs(space_client, monkeypatch):
+    def only_hf_write(token):
+        if token != "hf_write":
+            raise PermissionError("no write access")
+
+    monkeypatch.setattr(server, "check_hf_token_has_write_access", only_hf_write)
+    SQLiteStorage.bulk_log("proj", "run", [{"loss": 1.0}], steps=[0])
+
+    denied = _delete_run(space_client, {"Authorization": "Bearer hf_read"})
+    assert denied.status_code == 400
+    assert denied.json()["error"] == "no write access"
+    assert SQLiteStorage.get_runs("proj") == ["run"]
+
+    writer = {"Authorization": "Bearer hf_write"}
+    status = space_client.post("/api/get_run_mutation_status", json={}, headers=writer)
+    assert status.json()["data"] == {
+        "spaces": True,
+        "allowed": True,
+        "auth": "hf_token",
+    }
+    assert _delete_run(space_client, writer).status_code == 200
+    assert SQLiteStorage.get_runs("proj") == []
+
+
+@pytest.mark.parametrize(
+    "extra_headers", [{}, {"Authorization": "Bearer x"}, OWNER_COOKIE]
+)
+def test_valid_write_token_is_accepted_without_a_hub_call(
+    space_client, monkeypatch, extra_headers
+):
+    hub_calls = []
+
+    def hub_down(*args, **kwargs):
+        hub_calls.append(args)
+        raise RuntimeError("Hub unreachable")
+
+    monkeypatch.setattr(server.HfApi, "auth_check", hub_down)
+    monkeypatch.setattr(server.HfApi, "whoami", hub_down)
+    server.check_hf_token_has_write_access.cache_clear()
+    SQLiteStorage.bulk_log("proj", "run", [{"loss": 1.0}], steps=[0])
+
+    deleted = _delete_run(
+        space_client, {**extra_headers, "X-Trackio-Write-Token": server.write_token}
+    )
+
+    assert deleted.status_code == 200
+    assert SQLiteStorage.get_runs("proj") == []
+    assert hub_calls == []
