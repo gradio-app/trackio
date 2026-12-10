@@ -120,41 +120,9 @@ _SCRUB_VALUE_GROUPS = ("escaped", "double", "single", "bare")
 _SCRUB_NUMBER = re.compile(r"[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 _SCRUB_QUALIFIER = re.compile(r"([A-Za-z0-9]+)[_-]$")
 _SCRUB_COUNTER_QUALIFIERS = frozenset(
-    {
-        "audio",
-        "average",
-        "avg",
-        "cache",
-        "cached",
-        "completion",
-        "context",
-        "count",
-        "decode",
-        "decoded",
-        "decoder",
-        "encode",
-        "encoded",
-        "encoder",
-        "eval",
-        "generated",
-        "generation",
-        "image",
-        "input",
-        "max",
-        "mean",
-        "median",
-        "min",
-        "n",
-        "num",
-        "output",
-        "per",
-        "prompt",
-        "reasoning",
-        "sum",
-        "text",
-        "thinking",
-        "total",
-    }
+    "audio average avg cache cached completion context count decode decoded "
+    "decoder encode encoded encoder eval generated generation image input max "
+    "mean median min n num output per prompt reasoning sum text thinking total".split()
 )
 
 

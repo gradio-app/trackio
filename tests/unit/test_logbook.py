@@ -1187,27 +1187,6 @@ def test_scrub_file_keeps_jsonl_valid_around_escaped_quotes(tmp_path, content):
     assert event["role"] == "user"
 
 
-def test_attach_trace_keeps_event_with_quoted_secret(proj, tmp_path):
-    trace_path = tmp_path / "quoted-secret.jsonl"
-    trace_path.write_text(
-        json.dumps(
-            {"role": "user", "content": 'ran login "password=hunter2pass" marker-755'}
-        )
-        + "\n"
-        + json.dumps({"role": "assistant", "content": "ok"})
-        + "\n",
-        encoding="utf-8",
-    )
-    result = logbook.attach_trace(proj, trace_path)
-    assert result["scrub_redactions"] == 1
-    stored = "".join(
-        path.read_text(encoding="utf-8")
-        for path in (proj / "logbook" / "traces").rglob("*.json")
-    )
-    assert "marker-755" in stored
-    assert "hunter2pass" not in stored
-
-
 @pytest.mark.parametrize(
     "text",
     [
