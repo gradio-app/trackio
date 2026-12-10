@@ -105,8 +105,6 @@ def is_transient_remote_error(exc: BaseException) -> bool:
 
 
 def _raise_for_status_with_server_error(resp: httpx2.Response) -> None:
-    """Like `resp.raise_for_status()`, but the exception message leads with the
-    `{"error": ...}` text a Trackio server sends alongside a failing status."""
     if resp.is_success:
         return
     try:

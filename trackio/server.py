@@ -207,19 +207,11 @@ def _normalize_bool_param(value: Any, name: str) -> bool:
     raise TrackioAPIError(f"{name} must be a boolean")
 
 
-def _is_retryable_write_error(error: sqlite3.OperationalError) -> bool:
-    msg = str(error).lower()
-    return any(marker in msg for marker in _RETRYABLE_WRITE_ERRORS)
-
-
 def _write_batch(kind: str, payload: Any) -> None:
-    """Store one batch before the request is acknowledged. A database that is
-    still locked or unwritable after SQLite's own busy timeout is reported as
-    retryable, so the client keeps the batch and sends it again."""
     try:
         getattr(SQLiteStorage, kind)(**payload)
     except sqlite3.OperationalError as e:
-        if _is_retryable_write_error(e):
+        if any(marker in str(e).lower() for marker in _RETRYABLE_WRITE_ERRORS):
             raise TrackioUnavailableError(
                 f"Could not store this batch yet ({e}); retry later."
             ) from e

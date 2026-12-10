@@ -2299,10 +2299,6 @@ class SQLiteStorage:
         run_id: str | None = None,
         space_id: str | None = None,
     ):
-        """
-        Store alerts for a run. `space_id` marks the rows as still owed to that
-        remote destination, the same way it does for `bulk_log`.
-        """
         if not titles:
             return
 
@@ -5011,8 +5007,6 @@ class SQLiteStorage:
     def _stored_run_configs(
         conn: sqlite3.Connection, pending_rows: Sequence[sqlite3.Row]
     ) -> dict[str, dict]:
-        """Stored configs of the runs in `pending_rows`, keyed by run id, or by
-        run name in a database that predates run ids."""
         key = (
             "run_id"
             if "run_id" in SQLiteStorage._table_columns(conn, "configs")
@@ -5037,7 +5031,6 @@ class SQLiteStorage:
 
     @staticmethod
     def get_pending_alerts(project: str, space_id: str | None = None) -> dict | None:
-        """Return alerts still buffered for a remote server."""
         db_path = SQLiteStorage.get_project_db_path(project)
         if not db_path.exists():
             return None
