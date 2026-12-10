@@ -563,6 +563,34 @@ class SQLiteStorage:
     _current_scheduler: CommitScheduler | DummyCommitScheduler | None = None
     _scheduler_lock = Lock()
 
+    _PARQUET_METADATA_KEY = b"trackio"
+    _PARQUET_KEY_PREFIX = "__trackio_key__"
+    _PARQUET_NULL_KEYS_COLUMN = "__trackio_null_keys__"
+    _PARQUET_JSON_COLUMNS: dict[str, str] = {
+        "metrics": "metrics",
+        "system_metrics": "metrics",
+        "configs": "config",
+    }
+    _PARQUET_STRUCTURAL_COLUMNS: dict[str, list[str]] = {
+        "metrics": [
+            "id",
+            "run_id",
+            "timestamp",
+            "run_name",
+            "step",
+            "log_id",
+            "space_id",
+        ],
+        "system_metrics": [
+            "id",
+            "run_id",
+            "timestamp",
+            "run_name",
+            "log_id",
+            "space_id",
+        ],
+        "configs": ["id", "run_id", "run_name", "created_at"],
+    }
     _ARTIFACT_PARQUET_TABLES: dict[str, list[str]] = {
         "artifacts": ["id", "name", "type", "description", "created_at"],
         "artifact_versions": [
@@ -1395,7 +1423,9 @@ class SQLiteStorage:
         return normalized
 
     @staticmethod
-    def _read_table_rows(db_path: Path, table: str) -> list[dict[str, object]]:
+    def _try_read_table_rows(
+        db_path: Path, table: str
+    ) -> list[dict[str, object]] | None:
         try:
             with SQLiteStorage._get_connection(
                 db_path, timeout=5.0, configure_pragmas=False
@@ -1404,7 +1434,11 @@ class SQLiteStorage:
                 cursor.execute(f"SELECT * FROM {table}")
                 return [dict(row) for row in cursor.fetchall()]
         except Exception:
-            return []
+            return None
+
+    @staticmethod
+    def _read_table_rows(db_path: Path, table: str) -> list[dict[str, object]]:
+        return SQLiteStorage._try_read_table_rows(db_path, table) or []
 
     @staticmethod
     def _decode_json_blob(
@@ -1418,25 +1452,71 @@ class SQLiteStorage:
 
     @staticmethod
     def _flatten_json_rows(
-        rows: list[dict[str, object]], json_col: str
-    ) -> list[dict[str, object]]:
-        flattened_rows = []
+        rows: list[dict[str, object]], table: str
+    ) -> tuple[list[dict[str, object]], dict[str, Any]]:
+        json_col = SQLiteStorage._PARQUET_JSON_COLUMNS[table]
+        reserved = set(SQLiteStorage._PARQUET_STRUCTURAL_COLUMNS[table])
+        reserved.add(json_col)
         for row in rows:
-            flat_row = {key: value for key, value in row.items() if key != json_col}
-            expanded = SQLiteStorage._decode_json_blob(
+            reserved.update(row)
+        decoded_rows = [
+            SQLiteStorage._decode_json_blob(
                 cast("str | bytes | None", row.get(json_col))
             )
-            for key, value in expanded.items():
-                if key not in flat_row:
-                    flat_row[key] = value
+            for row in rows
+        ]
+        keys: dict[str, None] = {}
+        for decoded in decoded_rows:
+            for key in decoded:
+                keys.setdefault(str(key), None)
+        key_to_column: dict[str, str] = {}
+        for key in keys:
+            if key not in reserved:
+                key_to_column[key] = key
+        taken = reserved | set(key_to_column)
+        for key in keys:
+            if key in key_to_column:
+                continue
+            column = f"{SQLiteStorage._PARQUET_KEY_PREFIX}{key}"
+            while column in taken:
+                column += "_"
+            taken.add(column)
+            key_to_column[key] = column
+        null_keys_column = SQLiteStorage._PARQUET_NULL_KEYS_COLUMN
+        while null_keys_column in taken:
+            null_keys_column += "_"
+        has_null_keys = False
+        flattened_rows = []
+        for row, decoded in zip(rows, decoded_rows):
+            flat_row = {key: value for key, value in row.items() if key != json_col}
+            null_keys = []
+            for key, value in decoded.items():
+                if value is None:
+                    null_keys.append(str(key))
+                else:
+                    flat_row[key_to_column[str(key)]] = value
+            if null_keys:
+                flat_row[null_keys_column] = null_keys
+                has_null_keys = True
             flattened_rows.append(flat_row)
-        return flattened_rows
+        layout = {
+            "payload_columns": {column: key for key, column in key_to_column.items()},
+            "null_keys_column": null_keys_column if has_null_keys else None,
+        }
+        return flattened_rows, layout
 
     @staticmethod
-    def _write_parquet_rows(parquet_path: Path, rows: list[dict[str, object]]) -> None:
+    def _write_parquet_rows(
+        parquet_path: Path,
+        rows: list[dict[str, object]],
+        layout: dict[str, Any] | None = None,
+    ) -> None:
         if not rows:
             return
-        pa, pq = SQLiteStorage._require_pyarrow()
+        pa, _ = SQLiteStorage._require_pyarrow()
+        payload_columns: dict[str, str] | None = (
+            None if layout is None else layout["payload_columns"]
+        )
         column_names: list[str] = []
         seen_columns: set[str] = set()
         for row in rows:
@@ -1444,8 +1524,46 @@ class SQLiteStorage:
                 if key not in seen_columns:
                     column_names.append(key)
                     seen_columns.add(key)
-        normalized_rows = [{key: row.get(key) for key in column_names} for row in rows]
-        table = pa.Table.from_pylist(normalized_rows)
+        arrays = []
+        json_columns: list[str] = []
+        for name in column_names:
+            values = [row.get(name) for row in rows]
+            try:
+                arrays.append(pa.array(values))
+            except (pa.ArrowInvalid, pa.ArrowTypeError, OverflowError):
+                if payload_columns is None or name not in payload_columns:
+                    raise
+                arrays.append(
+                    pa.array(
+                        [
+                            None
+                            if value is None
+                            else orjson.dumps(serialize_values(value)).decode("utf-8")
+                            for value in values
+                        ],
+                        type=pa.string(),
+                    )
+                )
+                json_columns.append(name)
+        table = pa.Table.from_arrays(arrays, names=column_names)
+        if payload_columns is not None:
+            metadata = {
+                "key_columns": {
+                    column: key
+                    for column, key in payload_columns.items()
+                    if column != key
+                },
+                "json_columns": json_columns,
+                "null_keys_column": cast("dict[str, Any]", layout)["null_keys_column"],
+            }
+            table = table.replace_schema_metadata(
+                {SQLiteStorage._PARQUET_METADATA_KEY: orjson.dumps(metadata)}
+            )
+        SQLiteStorage._write_parquet_table(parquet_path, table)
+
+    @staticmethod
+    def _write_parquet_table(parquet_path: Path, table) -> None:
+        _, pq = SQLiteStorage._require_pyarrow()
         write_kwargs = {
             "write_page_index": True,
             "use_content_defined_chunking": True,
@@ -1456,9 +1574,29 @@ class SQLiteStorage:
             pq.write_table(table, parquet_path)
 
     @staticmethod
+    def _clear_parquet_rows(parquet_path: Path) -> None:
+        if not parquet_path.exists():
+            return
+        _, pq = SQLiteStorage._require_pyarrow()
+        if pq.read_metadata(parquet_path).num_rows == 0:
+            return
+        SQLiteStorage._write_parquet_table(
+            parquet_path, pq.read_schema(parquet_path).empty_table()
+        )
+
+    @staticmethod
     def _read_parquet_rows(parquet_path: Path) -> list[dict[str, object]]:
         _, pq = SQLiteStorage._require_pyarrow()
         return pq.read_table(parquet_path).to_pylist()
+
+    @staticmethod
+    def _read_flattened_parquet(
+        parquet_path: Path,
+    ) -> tuple[list[dict[str, object]], dict[str, Any] | None]:
+        _, pq = SQLiteStorage._require_pyarrow()
+        table = pq.read_table(parquet_path)
+        raw = (table.schema.metadata or {}).get(SQLiteStorage._PARQUET_METADATA_KEY)
+        return table.to_pylist(), orjson.loads(raw) if raw else None
 
     @staticmethod
     def _normalize_json_column_value(value: object) -> object:
@@ -1473,23 +1611,39 @@ class SQLiteStorage:
     @staticmethod
     def _rows_to_sql_table_rows(
         rows: list[dict[str, object]],
-        *,
-        json_col: str,
-        structural_cols: list[str],
+        table: str,
+        metadata: dict[str, Any] | None = None,
     ) -> list[dict[str, object]]:
+        json_col = SQLiteStorage._PARQUET_JSON_COLUMNS[table]
+        structural_cols = SQLiteStorage._PARQUET_STRUCTURAL_COLUMNS[table]
+        key_columns: dict[str, str] = (metadata or {}).get("key_columns", {})
+        json_columns = set((metadata or {}).get("json_columns", []))
+        null_keys_column = (metadata or {}).get("null_keys_column")
         sql_rows = []
         for row in rows:
             sql_row = {col: row.get(col) for col in structural_cols}
-            if json_col in row:
+            if metadata is None and json_col in row:
                 sql_row[json_col] = SQLiteStorage._normalize_json_column_value(
                     row.get(json_col)
                 )
             else:
-                payload = {
-                    key: value
-                    for key, value in row.items()
-                    if key not in structural_cols and key != json_col
-                }
+                payload = {}
+                for column, value in row.items():
+                    if value is None:
+                        continue
+                    if column == null_keys_column:
+                        for key in cast("list[str]", value):
+                            payload[key] = None
+                        continue
+                    if column in key_columns:
+                        key = key_columns[column]
+                    elif column in structural_cols or column == json_col:
+                        continue
+                    else:
+                        key = column
+                    if column in json_columns:
+                        value = orjson.loads(cast("str", value))
+                    payload[key] = value
                 sql_row[json_col] = orjson.dumps(serialize_values(payload))
             sql_rows.append(sql_row)
         return sql_rows
@@ -1515,21 +1669,62 @@ class SQLiteStorage:
             conn.commit()
 
     @staticmethod
-    def _flatten_and_write_parquet(
-        db_path: Path, table: str, json_col: str, parquet_path: Path
-    ) -> None:
+    def _parquet_is_current(db_path: Path, parquet_path: Path) -> bool:
         db_mtime_ns = _sqlite_db_invalidation_mtime_ns(db_path)
-        if (
+        return (
             parquet_path.exists()
             and db_mtime_ns is not None
             and db_mtime_ns < parquet_path.stat().st_mtime_ns
-        ):
+        )
+
+    @staticmethod
+    def _flatten_and_write_parquet(
+        db_path: Path, table: str, parquet_path: Path
+    ) -> None:
+        if SQLiteStorage._parquet_is_current(db_path, parquet_path):
             return
-        rows = SQLiteStorage._read_table_rows(db_path, table)
+        rows = SQLiteStorage._try_read_table_rows(db_path, table)
+        if rows is None:
+            return
         if not rows:
+            SQLiteStorage._clear_parquet_rows(parquet_path)
             return
-        flat_rows = SQLiteStorage._flatten_json_rows(rows, json_col)
-        SQLiteStorage._write_parquet_rows(parquet_path, flat_rows)
+        flat_rows, layout = SQLiteStorage._flatten_json_rows(rows, table)
+        SQLiteStorage._write_parquet_rows(parquet_path, flat_rows, layout)
+
+    @staticmethod
+    def _export_project_to_parquet(db_path: Path) -> None:
+        SQLiteStorage._flatten_and_write_parquet(
+            db_path, "metrics", db_path.with_suffix(".parquet")
+        )
+        SQLiteStorage._flatten_and_write_parquet(
+            db_path,
+            "system_metrics",
+            TRACKIO_DIR / (db_path.stem + "_system.parquet"),
+        )
+        SQLiteStorage._flatten_and_write_parquet(
+            db_path,
+            "configs",
+            TRACKIO_DIR / (db_path.stem + "_configs.parquet"),
+        )
+        traces_path = TRACKIO_DIR / (db_path.stem + "_traces.parquet")
+        trace_rows = SQLiteStorage._try_read_table_rows(db_path, "traces")
+        if trace_rows:
+            SQLiteStorage._write_parquet_rows(
+                traces_path,
+                SQLiteStorage._normalize_trace_rows_for_parquet(trace_rows),
+            )
+        elif trace_rows is not None:
+            SQLiteStorage._clear_parquet_rows(traces_path)
+        for table in SQLiteStorage._ARTIFACT_PARQUET_TABLES:
+            parquet_path = TRACKIO_DIR / f"{db_path.stem}_{table}.parquet"
+            if SQLiteStorage._parquet_is_current(db_path, parquet_path):
+                continue
+            artifact_rows = SQLiteStorage._try_read_table_rows(db_path, table)
+            if artifact_rows:
+                SQLiteStorage._write_parquet_rows(parquet_path, artifact_rows)
+            elif artifact_rows is not None:
+                SQLiteStorage._clear_parquet_rows(parquet_path)
 
     @staticmethod
     def export_to_parquet():
@@ -1547,39 +1742,13 @@ class SQLiteStorage:
         db_names = [f for f in all_paths if f.endswith(DB_EXT)]
         for db_name in db_names:
             db_path = TRACKIO_DIR / db_name
-            SQLiteStorage._flatten_and_write_parquet(
-                db_path, "metrics", "metrics", db_path.with_suffix(".parquet")
-            )
-            SQLiteStorage._flatten_and_write_parquet(
-                db_path,
-                "system_metrics",
-                "metrics",
-                TRACKIO_DIR / (db_path.stem + "_system.parquet"),
-            )
-            SQLiteStorage._flatten_and_write_parquet(
-                db_path,
-                "configs",
-                "config",
-                TRACKIO_DIR / (db_path.stem + "_configs.parquet"),
-            )
-            trace_rows = SQLiteStorage._read_table_rows(db_path, "traces")
-            if trace_rows:
-                SQLiteStorage._write_parquet_rows(
-                    TRACKIO_DIR / (db_path.stem + "_traces.parquet"),
-                    SQLiteStorage._normalize_trace_rows_for_parquet(trace_rows),
+            try:
+                SQLiteStorage._export_project_to_parquet(db_path)
+            except Exception as e:
+                _emit_nonfatal_warning(
+                    f"trackio could not export project '{db_path.stem}' to "
+                    f"parquet; its data will not sync until this is resolved: {e}"
                 )
-            db_mtime_ns = _sqlite_db_invalidation_mtime_ns(db_path)
-            for table in SQLiteStorage._ARTIFACT_PARQUET_TABLES:
-                parquet_path = TRACKIO_DIR / f"{db_path.stem}_{table}.parquet"
-                if (
-                    parquet_path.exists()
-                    and db_mtime_ns is not None
-                    and db_mtime_ns < parquet_path.stat().st_mtime_ns
-                ):
-                    continue
-                artifact_rows = SQLiteStorage._read_table_rows(db_path, table)
-                if artifact_rows:
-                    SQLiteStorage._write_parquet_rows(parquet_path, artifact_rows)
 
     @staticmethod
     def export_for_static_space(
@@ -1605,13 +1774,17 @@ class SQLiteStorage:
 
         metrics_rows = SQLiteStorage._read_table_rows(db_path, "metrics")
         if metrics_rows:
-            flat = SQLiteStorage._flatten_json_rows(metrics_rows, "metrics")
-            SQLiteStorage._write_parquet_rows(output_dir / "metrics.parquet", flat)
+            flat, layout = SQLiteStorage._flatten_json_rows(metrics_rows, "metrics")
+            SQLiteStorage._write_parquet_rows(
+                output_dir / "metrics.parquet", flat, layout
+            )
 
         sys_rows = SQLiteStorage._read_table_rows(db_path, "system_metrics")
         if sys_rows:
-            flat = SQLiteStorage._flatten_json_rows(sys_rows, "metrics")
-            SQLiteStorage._write_parquet_rows(aux_dir / "system_metrics.parquet", flat)
+            flat, layout = SQLiteStorage._flatten_json_rows(sys_rows, "system_metrics")
+            SQLiteStorage._write_parquet_rows(
+                aux_dir / "system_metrics.parquet", flat, layout
+            )
 
         trace_rows = SQLiteStorage._read_table_rows(db_path, "traces")
         if trace_rows:
@@ -1622,8 +1795,8 @@ class SQLiteStorage:
 
         configs_rows = SQLiteStorage._read_table_rows(db_path, "configs")
         if configs_rows:
-            flat = SQLiteStorage._flatten_json_rows(configs_rows, "config")
-            SQLiteStorage._write_parquet_rows(aux_dir / "configs.parquet", flat)
+            flat, layout = SQLiteStorage._flatten_json_rows(configs_rows, "configs")
+            SQLiteStorage._write_parquet_rows(aux_dir / "configs.parquet", flat, layout)
 
         for table in SQLiteStorage._ARTIFACT_PARQUET_TABLES:
             artifact_rows = SQLiteStorage._read_table_rows(db_path, table)
@@ -1792,21 +1965,11 @@ class SQLiteStorage:
 
             SQLiteStorage._cleanup_wal_sidecars(db_path)
 
-            rows = SQLiteStorage._read_parquet_rows(parquet_path)
+            rows, metadata = SQLiteStorage._read_flattened_parquet(parquet_path)
             project = db_path.stem
             SQLiteStorage.init_db(project)
             metrics_rows = SQLiteStorage._rows_to_sql_table_rows(
-                rows,
-                json_col="metrics",
-                structural_cols=[
-                    "id",
-                    "run_id",
-                    "timestamp",
-                    "run_name",
-                    "step",
-                    "log_id",
-                    "space_id",
-                ],
+                rows, "metrics", metadata
             )
             SQLiteStorage._replace_table_rows(
                 db_path,
@@ -1833,19 +1996,10 @@ class SQLiteStorage:
             if project_name not in imported_projects and not db_path.exists():
                 continue
 
-            rows = SQLiteStorage._read_parquet_rows(parquet_path)
+            rows, metadata = SQLiteStorage._read_flattened_parquet(parquet_path)
             SQLiteStorage.init_db(project_name)
             system_rows = SQLiteStorage._rows_to_sql_table_rows(
-                rows,
-                json_col="metrics",
-                structural_cols=[
-                    "id",
-                    "run_id",
-                    "timestamp",
-                    "run_name",
-                    "log_id",
-                    "space_id",
-                ],
+                rows, "system_metrics", metadata
             )
             SQLiteStorage._replace_table_rows(
                 db_path,
@@ -1871,12 +2025,10 @@ class SQLiteStorage:
             if project_name not in imported_projects and not db_path.exists():
                 continue
 
-            rows = SQLiteStorage._read_parquet_rows(parquet_path)
+            rows, metadata = SQLiteStorage._read_flattened_parquet(parquet_path)
             SQLiteStorage.init_db(project_name)
             config_rows = SQLiteStorage._rows_to_sql_table_rows(
-                rows,
-                json_col="config",
-                structural_cols=["id", "run_id", "run_name", "created_at"],
+                rows, "configs", metadata
             )
             SQLiteStorage._replace_table_rows(
                 db_path,
