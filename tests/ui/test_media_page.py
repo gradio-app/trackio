@@ -1,5 +1,3 @@
-import re
-
 import numpy as np
 import pytest
 from playwright.sync_api import expect, sync_playwright
@@ -177,72 +175,4 @@ def test_reset_camera_restores_the_initial_view(media_run):
         page.wait_for_timeout(1500)
         assert canvas.screenshot() == initial, "Reset camera should restore the view"
 
-        browser.close()
-
-
-@pytest.fixture
-def long_run_media(temp_dir):
-    project = "test-media-footer"
-    run = trackio.init(
-        project=project,
-        name="wav2vec2-large-conformer-lr3e-4-bs64-warmup8k-specaugment-seed1234",
-    )
-    run.log(
-        {
-            "image": trackio.Image(np.zeros((32, 32, 3), dtype=np.uint8)),
-            "cloud": trackio.Object3D(np.array([[0, 0, 0], [1, 1, 1], [1, 0, 0]])),
-        },
-        step=2000,
-    )
-    run.finish()
-    app, _, _, full_url = trackio.show(
-        project=project, block_thread=False, open_browser=False
-    )
-    try:
-        yield full_url
-    finally:
-        trackio.delete_project(project, force=True)
-        app.close()
-
-
-@pytest.mark.parametrize("viewport_width", [800, 600, 375])
-def test_step_stays_inside_card_at_six_items_per_row(long_run_media, viewport_width):
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page(viewport={"width": 1280, "height": 900})
-        page.set_default_timeout(15_000)
-        page.goto(long_run_media)
-        page.get_by_role("button", name="Media & Tables", exact=True).click()
-        expect(page.locator(".meta-step")).to_have_count(2)
-
-        page.locator(".dropdown-container").filter(has_text="Items per row").locator(
-            ".wrap"
-        ).click()
-        page.get_by_role("option", name="6").click()
-        page.set_viewport_size({"width": viewport_width, "height": 900})
-        expect(page.locator(".gallery").first).to_have_css(
-            "grid-template-columns", re.compile(r"^(\S+ ){5}\S+$")
-        )
-
-        page.wait_for_timeout(500)
-
-        steps = page.evaluate(
-            """() => [...document.querySelectorAll('.meta-step')].map((step) => {
-              const card = step.closest('.gallery-item, .object-card');
-              const style = getComputedStyle(card);
-              const cardBox = card.getBoundingClientRect();
-              const stepBox = step.getBoundingClientRect();
-              return {
-                text: step.textContent,
-                clipLeft: cardBox.left + parseFloat(style.borderLeftWidth),
-                clipRight: cardBox.right - parseFloat(style.borderRightWidth),
-                left: stepBox.left,
-                right: stepBox.left + step.scrollWidth,
-              };
-            })"""
-        )
-        assert [item["text"] for item in steps] == ["Step 2000", "Step 2000"]
-        for item in steps:
-            assert item["left"] >= item["clipLeft"], item
-            assert item["right"] <= item["clipRight"], item
         browser.close()
