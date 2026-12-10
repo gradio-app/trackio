@@ -18,6 +18,8 @@ PACKAGED_SKILL_DIR = Path(__file__).resolve().parent / "_skill"
 SOURCE_SKILL_DIR = (
     Path(__file__).resolve().parent.parent / ".agents" / "skills" / "trackio"
 )
+PACKAGED_COMMANDS_DIR = Path(__file__).resolve().parent / "_commands"
+SOURCE_COMMANDS_DIR = Path(__file__).resolve().parent.parent / ".agents" / "commands"
 
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
 _SKILL_NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
@@ -127,7 +129,8 @@ def _parse_frontmatter(skill_md: Path) -> dict[str, Any]:
     return frontmatter
 
 
-def _discover_files(skill_dir: Path) -> list[Path]:
+def skill_files(skill_dir: Path) -> list[Path]:
+    """The files that make up a skill, as served over MCP and installed by the CLI."""
     return [
         path
         for path in sorted(skill_dir.rglob("*"))
@@ -142,7 +145,7 @@ def load_skill(skill_dir: Path) -> Skill:
     name = frontmatter["name"]
     root_uri = f"skill://{name}"
     files = []
-    for path in _discover_files(skill_dir):
+    for path in skill_files(skill_dir):
         relative = PurePosixPath(path.relative_to(skill_dir).as_posix())
         files.append(
             SkillFile(
@@ -165,6 +168,13 @@ def find_skill_dir() -> Path | None:
     for candidate in (PACKAGED_SKILL_DIR, SOURCE_SKILL_DIR):
         if (candidate / "SKILL.md").is_file():
             return candidate
+    return None
+
+
+def find_command_file(name: str) -> Path | None:
+    for candidate in (PACKAGED_COMMANDS_DIR, SOURCE_COMMANDS_DIR):
+        if (candidate / name).is_file():
+            return candidate / name
     return None
 
 
