@@ -1426,9 +1426,6 @@ class SQLiteStorage:
     def _try_read_table_rows(
         db_path: Path, table: str
     ) -> list[dict[str, object]] | None:
-        """Returns the table's rows, or None when the table could not be read.
-        Callers that overwrite a parquet file for an empty table need to tell
-        "no rows" apart from "missing table" or "database busy"."""
         try:
             with SQLiteStorage._get_connection(
                 db_path, timeout=5.0, configure_pragmas=False
@@ -1457,16 +1454,6 @@ class SQLiteStorage:
     def _flatten_json_rows(
         rows: list[dict[str, object]], table: str
     ) -> tuple[list[dict[str, object]], dict[str, Any]]:
-        """Expands the table's JSON column into one parquet column per key.
-
-        A key that collides with a structural column is written under an
-        escaped column name. A key whose value is an explicit null is left
-        out of the row's cells and named in a per-row list column instead, so
-        a null cell always means the row did not have the key. Returns the
-        flat rows and the layout `_write_parquet_rows` records in the file:
-        `payload_columns` maps every payload column name to the key it holds,
-        `null_keys_column` names the list column, or is None when no row has
-        an explicit null."""
         json_col = SQLiteStorage._PARQUET_JSON_COLUMNS[table]
         reserved = set(SQLiteStorage._PARQUET_STRUCTURAL_COLUMNS[table])
         reserved.add(json_col)
@@ -1524,11 +1511,6 @@ class SQLiteStorage:
         rows: list[dict[str, object]],
         layout: dict[str, Any] | None = None,
     ) -> None:
-        """Writes rows to parquet. When `layout` is given (the rows came from
-        `_flatten_json_rows`), a payload column whose values do not share one
-        Arrow type is stored as JSON strings, and the escaped columns, the
-        JSON-encoded columns and the explicit-null list column are recorded in
-        the file's schema metadata so readers can restore them."""
         if not rows:
             return
         pa, _ = SQLiteStorage._require_pyarrow()
@@ -1593,10 +1575,6 @@ class SQLiteStorage:
 
     @staticmethod
     def _clear_parquet_rows(parquet_path: Path) -> None:
-        """Rewrites an existing parquet file with its schema and no rows. The
-        dataset sync only ever uploads files, so a table that became empty has
-        to overwrite its previous export or the old rows are imported again on
-        the next restart."""
         if not parquet_path.exists():
             return
         _, pq = SQLiteStorage._require_pyarrow()
@@ -1615,8 +1593,6 @@ class SQLiteStorage:
     def _read_flattened_parquet(
         parquet_path: Path,
     ) -> tuple[list[dict[str, object]], dict[str, Any] | None]:
-        """Returns the file's rows and its trackio schema metadata, which is
-        None for files written before the metadata existed."""
         _, pq = SQLiteStorage._require_pyarrow()
         table = pq.read_table(parquet_path)
         raw = (table.schema.metadata or {}).get(SQLiteStorage._PARQUET_METADATA_KEY)
@@ -1638,12 +1614,6 @@ class SQLiteStorage:
         table: str,
         metadata: dict[str, Any] | None = None,
     ) -> list[dict[str, object]]:
-        """Folds flattened parquet rows back into the table's JSON column. A
-        null payload cell means the row never had that key, so it is left out
-        rather than restored as None; keys that were explicitly null are
-        restored from the file's null-keys column. Files written before the
-        schema metadata existed cannot tell the two apart, and their null
-        cells are treated as absent."""
         json_col = SQLiteStorage._PARQUET_JSON_COLUMNS[table]
         structural_cols = SQLiteStorage._PARQUET_STRUCTURAL_COLUMNS[table]
         key_columns: dict[str, str] = (metadata or {}).get("key_columns", {})
@@ -1762,7 +1732,6 @@ class SQLiteStorage:
         Exports all projects' DB files as Parquet under the same path but with extension ".parquet".
         Also exports system_metrics to separate parquet files with "_system.parquet" suffix.
         Also exports configs to separate parquet files with "_configs.parquet" suffix.
-        A project that fails to export is reported and skipped so the others still sync.
         """
         if not SQLiteStorage._dataset_import_attempted:
             return

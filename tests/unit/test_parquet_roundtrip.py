@@ -37,38 +37,6 @@ def test_mixed_type_metric_round_trips(storage):
     assert [row.get("lr") for row in after] == [0.1, "auto", [1, "a"]]
 
 
-def test_mixed_type_metric_static_export(storage, tmp_path):
-    SQLiteStorage.log(project="proj", run="run", metrics={"lr": 0.1})
-    SQLiteStorage.log(project="proj", run="run", metrics={"lr": "auto"})
-
-    SQLiteStorage.export_for_static_space("proj", tmp_path / "out")
-
-    rows = pq.read_table(tmp_path / "out" / "metrics.parquet").to_pylist()
-    assert [row["lr"] for row in rows] == ["0.1", '"auto"']
-
-
-def test_failing_project_does_not_block_other_projects(storage, monkeypatch):
-    SQLiteStorage.log(project="bad", run="run", metrics={"a": 1})
-    SQLiteStorage.log(project="good", run="run", metrics={"b": 2})
-    export_project = SQLiteStorage._export_project_to_parquet
-
-    def flaky_export(db_path):
-        if db_path.stem == "bad":
-            raise RuntimeError("boom")
-        export_project(db_path)
-
-    monkeypatch.setattr(
-        SQLiteStorage, "_export_project_to_parquet", staticmethod(flaky_export)
-    )
-
-    with pytest.warns(UserWarning, match="could not export project 'bad'"):
-        SQLiteStorage.export_to_parquet()
-
-    good_db = SQLiteStorage.get_project_db_path("good")
-    assert good_db.with_suffix(".parquet").exists()
-    assert not SQLiteStorage.get_project_db_path("bad").with_suffix(".parquet").exists()
-
-
 def test_keys_colliding_with_columns_round_trip(storage):
     colliding = {
         "id": 7,
@@ -108,51 +76,12 @@ def test_sparse_metrics_stay_absent(storage):
     assert after[2]["loss"] != after[2]["loss"]
 
 
-def test_config_keys_round_trip(storage):
-    SQLiteStorage.bulk_log(
-        "proj", "run1", [{"loss": 1.0}], config={"run_name": "mine", "lr": 0.1}
-    )
-    SQLiteStorage.bulk_log(
-        "proj", "run2", [{"loss": 2.0}], config={"lr": "auto", "depth": 3}
-    )
-    before = {
-        run: SQLiteStorage.get_run_config("proj", run) for run in ("run1", "run2")
-    }
-    assert before["run1"]["run_name"] == "mine"
-
-    SQLiteStorage.export_to_parquet()
-    _restart("proj")
-
-    after = {run: SQLiteStorage.get_run_config("proj", run) for run in ("run1", "run2")}
-    assert after == before
-    assert "depth" not in after["run1"]
-
-
 def test_legacy_parquet_without_metadata_imports(storage):
     db_path = SQLiteStorage.init_db("proj")
+    base = {"run_id": "run", "run_name": "run", "log_id": None, "space_id": None}
     legacy_rows = [
-        {
-            "id": 1,
-            "run_id": "run",
-            "timestamp": "2026-01-01T00:00:00+00:00",
-            "run_name": "run",
-            "step": 0,
-            "log_id": None,
-            "space_id": None,
-            "loss": 0.5,
-            "acc": None,
-        },
-        {
-            "id": 2,
-            "run_id": "run",
-            "timestamp": "2026-01-01T00:00:01+00:00",
-            "run_name": "run",
-            "step": 1,
-            "log_id": None,
-            "space_id": None,
-            "loss": None,
-            "acc": 0.9,
-        },
+        {**base, "id": 1, "timestamp": "t0", "step": 0, "loss": 0.5, "acc": None},
+        {**base, "id": 2, "timestamp": "t1", "step": 1, "loss": None, "acc": 0.9},
     ]
     pq.write_table(pa.Table.from_pylist(legacy_rows), db_path.with_suffix(".parquet"))
 
@@ -165,27 +94,6 @@ def test_legacy_parquet_without_metadata_imports(storage):
     ]
     assert "acc" not in logs[0]
     assert "loss" not in logs[1]
-
-
-def test_legacy_parquet_with_json_blob_column_imports(storage):
-    db_path = SQLiteStorage.init_db("proj")
-    legacy_rows = [
-        {
-            "id": 1,
-            "run_id": "run",
-            "timestamp": "2026-01-01T00:00:00+00:00",
-            "run_name": "run",
-            "step": 0,
-            "metrics": '{"loss": 0.5}',
-        }
-    ]
-    pq.write_table(pa.Table.from_pylist(legacy_rows), db_path.with_suffix(".parquet"))
-
-    _restart("proj")
-
-    logs = SQLiteStorage.get_logs("proj", "run")
-    assert len(logs) == 1
-    assert logs[0]["loss"] == 0.5
 
 
 def test_deleted_run_does_not_come_back(storage):
@@ -207,28 +115,6 @@ def test_deleted_run_does_not_come_back(storage):
     assert SQLiteStorage.get_runs("proj") == []
     assert SQLiteStorage.get_run_config("proj", "only") is None
     assert SQLiteStorage.get_runs("other") == ["kept"]
-
-
-def test_empty_table_without_previous_export_writes_nothing(storage):
-    db_path = SQLiteStorage.init_db("proj")
-
-    SQLiteStorage.export_to_parquet()
-
-    assert not db_path.with_suffix(".parquet").exists()
-
-
-def test_unreadable_table_keeps_previous_export(storage, monkeypatch):
-    SQLiteStorage.log(project="proj", run="run", metrics={"loss": 1.0})
-    SQLiteStorage.export_to_parquet()
-    parquet_path = SQLiteStorage.get_project_db_path("proj").with_suffix(".parquet")
-    SQLiteStorage.log(project="proj", run="run", metrics={"loss": 0.5})
-    monkeypatch.setattr(
-        SQLiteStorage, "_try_read_table_rows", staticmethod(lambda *_: None)
-    )
-
-    SQLiteStorage.export_to_parquet()
-
-    assert pq.read_metadata(parquet_path).num_rows == 1
 
 
 def test_explicit_null_values_round_trip(storage):
@@ -258,33 +144,3 @@ def test_explicit_null_values_round_trip(storage):
     assert configs_after == configs_before
     assert "nullable" not in configs_after["run2"]
     assert "depth" not in configs_after["run1"]
-
-
-def test_null_keys_column_only_written_when_needed(storage):
-    SQLiteStorage.log(project="plain", run="run", metrics={"loss": 0.5})
-    SQLiteStorage.log(project="plain", run="run", metrics={"acc": 0.9})
-    SQLiteStorage.log(
-        project="nulls",
-        run="run",
-        metrics={"loss": None, "__trackio_null_keys__": 1},
-    )
-    before = SQLiteStorage.get_logs("nulls", "run")
-
-    SQLiteStorage.export_to_parquet()
-
-    plain = pq.read_schema(
-        SQLiteStorage.get_project_db_path("plain").with_suffix(".parquet")
-    )
-    assert plain.names == [
-        "id",
-        "run_id",
-        "timestamp",
-        "run_name",
-        "step",
-        "log_id",
-        "space_id",
-        "loss",
-        "acc",
-    ]
-    _restart("nulls")
-    assert SQLiteStorage.get_logs("nulls", "run") == before

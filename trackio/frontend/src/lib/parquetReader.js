@@ -25,14 +25,6 @@ function readTrackioLayout(buffer) {
   }
 }
 
-/**
- * Undoes the encodings Trackio's parquet export records in the file's schema
- * metadata: columns stored as JSON strings because their values had mixed
- * types are parsed back, and the per-row list of explicitly-null keys is
- * dropped (a null cell and a missing key read the same here). Escaped column
- * names are kept on the row, since the original key can collide with a
- * structural column; `payloadEntries` restores them.
- */
 export function decodeTrackioRows(rows, layout) {
   if (!layout) return rows;
   const jsonColumns = layout.json_columns ?? [];
@@ -55,10 +47,6 @@ export function decodeTrackioRows(rows, layout) {
   return rows;
 }
 
-/**
- * The `[key, value]` pairs a row holds besides its structural columns, under
- * the keys the user logged.
- */
 export function payloadEntries(row, structuralKeys) {
   const keyColumns = rowKeyColumns.get(row);
   const entries = [];
