@@ -1,5 +1,6 @@
 <script>
   import LoadingTrackio from "../components/LoadingTrackio.svelte";
+  import MediaMeta from "../components/MediaMeta.svelte";
   import Object3DCard from "../components/Object3DCard.svelte";
   import Object3DModal from "../components/Object3DModal.svelte";
   import WaveformAudio from "../components/WaveformAudio.svelte";
@@ -358,10 +359,7 @@
     </div>
   {:else}
     {#snippet meta(item)}
-      <div class="meta">
-        <span class="run-dot" style:background={runColor(item)}></span>
-        <span class="meta-text">{item._run}, Step: {item.step}</span>
-      </div>
+      <MediaMeta run={item._run} step={item.step} color={runColor(item)} />
     {/snippet}
     {#snippet expandButton(onclick, label)}
       <button type="button" class="expand-button" {onclick} title={label} aria-label={label}>
@@ -735,13 +733,16 @@
         {#if selectedImage.caption}
           <div class="image-modal-caption">{selectedImage.caption}</div>
         {/if}
-        <div class="meta image-modal-meta">
-          <span class="run-dot" style:background={runColor(selectedImage)}></span>
-          <span class="meta-text">{selectedImage._run}, Step: {selectedImage.step}</span>
+        <MediaMeta
+          run={selectedImage._run}
+          step={selectedImage.step}
+          color={runColor(selectedImage)}
+          centered
+        >
           {#if selectedImageIndex !== null && selectedImageList.length > 1}
             <span class="image-modal-count">{selectedImageIndex + 1} / {selectedImageList.length}</span>
           {/if}
-        </div>
+        </MediaMeta>
       </div>
     </div>
   </div>
@@ -822,26 +823,6 @@
     font-weight: 500;
     color: var(--body-text-color, #1f2937);
     word-break: break-word;
-  }
-  .meta {
-    display: flex;
-    align-items: center;
-    gap: 3px;
-    font-size: var(--text-xs, 11px);
-    color: var(--body-text-color-subdued, #9ca3af);
-    font-variant-numeric: tabular-nums;
-  }
-  .meta .run-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    flex-shrink: 0;
-    margin: 0 2px;
-  }
-  .meta-text {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
   .table-header {
     display: flex;
@@ -1157,11 +1138,10 @@
     font-size: var(--text-sm, 12px);
     color: var(--body-text-color-subdued, #6b7280);
   }
-  .image-modal-meta {
-    justify-content: center;
-  }
   .image-modal-count {
+    flex-shrink: 0;
     margin-left: 8px;
+    white-space: nowrap;
   }
   .table-section {
     margin-bottom: 16px;
