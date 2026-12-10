@@ -29,7 +29,7 @@ from trackio.bucket_storage import (
 )
 from trackio.cas import PARTIAL_BLOB_GLOB
 from trackio.frontend_config import resolve_frontend_dir
-from trackio.mcp_skills import SOURCE_SKILL_DIR, find_skill_dir
+from trackio.mcp_skills import SOURCE_COMMANDS_DIR, SOURCE_SKILL_DIR, find_skill_dir
 from trackio.pending_uploads import replay_pending_uploads
 from trackio.remote_client import RemoteClient, handle_file
 from trackio.sqlite_storage import SQLiteStorage
@@ -356,6 +356,7 @@ _SOURCE_TREE_IGNORE_PATTERNS = [
 ]
 _SKILL_IGNORE_PATTERNS = [".DS_Store", "**/.DS_Store", "**/__pycache__/**"]
 _SPACE_SKILL_DIR = "trackio/_skill"
+_SPACE_COMMANDS_DIR = "trackio/_commands"
 
 
 def _folder_additions(
@@ -380,7 +381,8 @@ def _folder_additions(
 def _upload_source_tree(
     hf_api: huggingface_hub.HfApi, space_id: str, parent_commit: str | None = None
 ) -> huggingface_hub.CommitInfo:
-    """Upload the local trackio package (and its skill) to the Space in one commit.
+    """Upload the local trackio package (and its skill and slash commands) to the
+    Space in one commit.
 
     A single commit keeps `trackio bump` able to roll back: it rolls back from
     the commit this returns, which must be the Space's head.
@@ -395,17 +397,23 @@ def _upload_source_tree(
         )
     ]
     if find_skill_dir() == SOURCE_SKILL_DIR:
-        skill = _folder_additions(
-            SOURCE_SKILL_DIR, _SPACE_SKILL_DIR, _SKILL_IGNORE_PATTERNS
-        )
-        uploaded = {op.path_in_repo for op in skill}
-        operations += skill
+        bundled = [
+            *_folder_additions(
+                SOURCE_SKILL_DIR, _SPACE_SKILL_DIR, _SKILL_IGNORE_PATTERNS
+            ),
+            *_folder_additions(
+                SOURCE_COMMANDS_DIR, _SPACE_COMMANDS_DIR, _SKILL_IGNORE_PATTERNS
+            ),
+        ]
+        uploaded = {op.path_in_repo for op in bundled}
+        operations += bundled
         operations += [
             huggingface_hub.CommitOperationDelete(path)
             for path in hf_api.list_repo_files(
                 space_id, repo_type="space", revision=parent_commit
             )
-            if path.startswith(_SPACE_SKILL_DIR + "/") and path not in uploaded
+            if path.startswith((_SPACE_SKILL_DIR + "/", _SPACE_COMMANDS_DIR + "/"))
+            and path not in uploaded
         ]
     return hf_api.create_commit(
         repo_id=space_id,

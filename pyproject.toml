@@ -76,6 +76,7 @@ artifacts = ["trackio/frontend/dist/**", "trackio/frontend_templates/**"]
 
 [tool.hatch.build.targets.wheel.force-include]
 ".agents/skills/trackio" = "trackio/_skill"
+".agents/commands" = "trackio/_commands"
 
 [tool.hatch.version]
 path = "trackio/package.json"
