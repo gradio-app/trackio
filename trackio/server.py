@@ -551,18 +551,6 @@ def assert_can_write_metrics(request: Request, hf_token: str | None) -> None:
 def _space_write_auth(
     request: Request,
 ) -> tuple[str | None, dict[str, PermissionError]]:
-    """
-    Resolves which credential on the request grants write access to this Space.
-    Credentials are tried in order: write_token, Authorization Bearer token,
-    then Hugging Face sign-in. The write_token is checked first because it is
-    verified locally, so a valid one grants access without any request to the
-    Hub and keeps working when the Hub is unreachable. A credential without
-    write access does not block a later one that has it, but a Hub check that
-    fails for any other reason propagates and the request is rejected.
-
-    Returns the name of the first credential that grants access (or None), and
-    the PermissionError raised by each credential that was tried and failed.
-    """
     errors: dict[str, PermissionError] = {}
     if check_write_access(request, write_token):
         return "write_token", errors
