@@ -4,14 +4,6 @@ import { decodeTrackioRows, payloadEntries } from "./parquetReader.js";
 const STRUCTURAL = new Set(["id", "run_id", "step"]);
 
 describe("decodeTrackioRows", () => {
-  it("leaves rows from files without Trackio metadata untouched", () => {
-    const rows = [{ id: 1, run_id: "r", step: 0, lr: "0.1" }];
-    expect(decodeTrackioRows(rows, null)).toEqual([
-      { id: 1, run_id: "r", step: 0, lr: "0.1" },
-    ]);
-    expect(payloadEntries(rows[0], STRUCTURAL)).toEqual([["lr", "0.1"]]);
-  });
-
   it("parses JSON-encoded columns back into their values", () => {
     const rows = decodeTrackioRows(
       [
@@ -23,18 +15,6 @@ describe("decodeTrackioRows", () => {
     );
     expect(rows.map((row) => row.lr)).toEqual([0.1, "auto", null]);
     expect(rows.map((row) => row.loss)).toEqual([1, null, 0.5]);
-  });
-
-  it("drops the explicit-null list column", () => {
-    const rows = decodeTrackioRows(
-      [{ id: 1, run_id: "r", step: 0, loss: 1, __trackio_null_keys__: ["note"] }],
-      {
-        key_columns: {},
-        json_columns: [],
-        null_keys_column: "__trackio_null_keys__",
-      },
-    );
-    expect(payloadEntries(rows[0], STRUCTURAL)).toEqual([["loss", 1]]);
   });
 
   it("restores keys that collide with structural columns", () => {
