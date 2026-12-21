@@ -356,6 +356,120 @@ def test_dense_metric_survives_many_distinct_signatures(temp_dir):
     assert sum(1 for row in logs if "train/loss" in row) > 1000
 
 
+@pytest.mark.parametrize("scalar_only", [False, True])
+def test_get_logs_batch_holds_a_bounded_number_of_rows_when_sampling(
+    temp_dir, monkeypatch, scalar_only
+):
+    max_points = 1000
+    row_count = 10 * max_points
+    metrics = []
+    for step in range(row_count):
+        if step % 10 == 0:
+            metrics.append({"eval/accuracy": step / row_count, "note": "eval"})
+        elif step % 997 == 0:
+            metrics.append({"note": "checkpoint"})
+        else:
+            metrics.append({"train/loss": float(step), "lr": 1e-3})
+    SQLiteStorage.bulk_log("proj1", "big", metrics, steps=list(range(row_count)))
+    SQLiteStorage.bulk_log(
+        "proj1", "small", [{"train/loss": float(i)} for i in range(50)]
+    )
+    runs = [{"run": "big"}, {"run": "small"}, {"run": "missing"}]
+
+    with sqlite3.connect(SQLiteStorage.get_project_db_path("proj1")) as conn:
+        conn.row_factory = sqlite3.Row
+        expected = []
+        for run in ("big", "small"):
+            rows = conn.execute(
+                """
+                SELECT timestamp, step, metrics FROM metrics
+                WHERE run_name = ? ORDER BY timestamp, id
+                """,
+                (run,),
+            ).fetchall()
+            assert len(rows) == (row_count if run == "big" else 50)
+            rows = SQLiteStorage._subsample_metric_rows(
+                rows, max_points, scalar_only=scalar_only
+            )
+            expected.append(
+                {
+                    "run": run,
+                    "run_id": None,
+                    "logs": SQLiteStorage._metric_rows_to_log_dicts(
+                        rows, scalar_only=scalar_only
+                    ),
+                }
+            )
+        expected.append({"run": "missing", "run_id": None, "logs": []})
+
+    live_rows = 0
+    peak_live_rows = 0
+
+    class CountedRow(sqlite3.Row):
+        def __new__(cls, *args):
+            nonlocal live_rows, peak_live_rows
+            live_rows += 1
+            peak_live_rows = max(peak_live_rows, live_rows)
+            return super().__new__(cls, *args)
+
+        def __del__(self):
+            nonlocal live_rows
+            live_rows -= 1
+
+    get_connection = SQLiteStorage._get_connection
+
+    @contextmanager
+    def counted_connection(*args, **kwargs):
+        with get_connection(*args, **kwargs) as conn:
+            conn.row_factory = CountedRow
+            yield conn
+
+    monkeypatch.setattr(SQLiteStorage, "_get_connection", counted_connection)
+    batch = SQLiteStorage.get_logs_batch(
+        "proj1", runs, max_points=max_points, scalar_only=scalar_only
+    )
+
+    assert orjson.dumps(batch) == orjson.dumps(expected)
+    assert 1 < len(batch[0]["logs"]) <= max_points
+    assert len(batch[1]["logs"]) == 50
+    assert 0 < peak_live_rows <= 2 * max_points
+
+
+def test_get_logs_batch_samples_and_fetches_from_one_snapshot(temp_dir, monkeypatch):
+    SQLiteStorage.bulk_log(
+        "proj1", "run", [{"loss": float(i)} for i in range(6)], steps=list(range(6))
+    )
+    db_path = SQLiteStorage.get_project_db_path("proj1")
+
+    def poll():
+        batch = SQLiteStorage.get_logs_batch("proj1", [{"run": "run"}], max_points=2)
+        return [log["step"] for log in batch[0]["logs"]]
+
+    before = poll()
+    assert before == [0, 5]
+
+    sample_indices = SQLiteStorage._sample_metric_row_indices
+    deleted = []
+
+    def sample_then_delete_last_step(rows, max_points, *, scalar_only=False):
+        indices = sample_indices(rows, max_points, scalar_only=scalar_only)
+        with sqlite3.connect(db_path, timeout=5) as other:
+            deleted.append(other.execute("DELETE FROM metrics WHERE step = 5").rowcount)
+        return indices
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            SQLiteStorage,
+            "_sample_metric_row_indices",
+            staticmethod(sample_then_delete_last_step),
+        )
+        during = poll()
+
+    assert deleted == [1]
+    assert during == before
+    assert poll() == [0, 4]
+
+
 def test_spaces_logs_cache_invalidated_by_writes_without_mtime_change(
     temp_dir, monkeypatch
 ):

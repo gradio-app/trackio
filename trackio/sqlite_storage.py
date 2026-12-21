@@ -7,9 +7,12 @@ import sqlite3
 import sys
 import time
 import uuid
+from array import array
 from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from itertools import chain
+from operator import itemgetter
 from pathlib import Path
 from threading import Lock, local
 from typing import Any, cast
@@ -255,6 +258,8 @@ _DB_WRITE_GENERATIONS: dict[str, int] = {}
 _LOGS_READ_CACHE_MAX_KEYS = 512
 _LOGS_READ_CACHE_MAX_ROWS_PER_ENTRY = 4000
 _METRIC_BUDGET_REFINEMENT_PASSES = 4
+_METRIC_ROW_FETCH_CHUNK_SIZE = 500
+_METRIC_ROW_ID = itemgetter("id")
 
 
 def _spaces_logs_read_cache_enabled() -> bool:
@@ -3013,15 +3018,12 @@ class SQLiteStorage:
         return sampled
 
     @staticmethod
-    def _subsample_metric_rows(
-        rows: list[Any],
-        max_points: int | None,
+    def _sample_metric_row_indices(
+        rows: Iterable[Any],
+        max_points: int,
         *,
         scalar_only: bool = False,
-    ) -> list[Any]:
-        if max_points is None or max_points < 1 or len(rows) <= max_points:
-            return rows
-
+    ) -> list[int]:
         signature_by_key_order: dict[tuple[str, ...], tuple[str, ...]] = {}
         grouped_indices: dict[tuple[str, ...], list[int]] = {}
         for index, row in enumerate(rows):
@@ -3052,11 +3054,26 @@ class SQLiteStorage:
                 for index in SQLiteStorage._stable_subsample_metric_group(group, budget)
             ]
         sampled_indices.sort()
+        return sampled_indices
+
+    @staticmethod
+    def _subsample_metric_rows(
+        rows: list[Any],
+        max_points: int | None,
+        *,
+        scalar_only: bool = False,
+    ) -> list[Any]:
+        if max_points is None or max_points < 1 or len(rows) <= max_points:
+            return rows
+
+        sampled_indices = SQLiteStorage._sample_metric_row_indices(
+            rows, max_points, scalar_only=scalar_only
+        )
         return [rows[index] for index in sampled_indices]
 
     @staticmethod
     def _metric_rows_to_log_dicts(
-        rows: list[Any],
+        rows: Iterable[Any],
         *,
         scalar_only: bool = False,
     ) -> list[dict[str, Any]]:
@@ -3077,6 +3094,17 @@ class SQLiteStorage:
         return results
 
     @staticmethod
+    def _scan_metric_row_batches(
+        cursor: sqlite3.Cursor,
+        batch: list[Any],
+        row_ids: array,
+    ) -> Generator[list[Any], None, None]:
+        while batch:
+            row_ids.extend(map(_METRIC_ROW_ID, batch))
+            yield batch
+            batch = cursor.fetchmany(_METRIC_ROW_FETCH_CHUNK_SIZE)
+
+    @staticmethod
     def _fetch_metric_logs_with_cursor(
         cursor: sqlite3.Cursor,
         run_identity: tuple[str, Any],
@@ -3084,20 +3112,74 @@ class SQLiteStorage:
         *,
         scalar_only: bool = False,
     ) -> list[dict[str, Any]]:
-        cursor.execute(
-            f"""
-            SELECT timestamp, step, metrics
+        select_run_rows = f"""
+            SELECT id, timestamp, step, metrics
             FROM metrics
             WHERE {run_identity[0]} = ?
             ORDER BY timestamp, id
-            """,
-            (run_identity[1],),
+            """
+        if max_points is None or max_points < 1:
+            cursor.execute(select_run_rows, (run_identity[1],))
+            return SQLiteStorage._metric_rows_to_log_dicts(
+                cursor, scalar_only=scalar_only
+            )
+
+        connection = cursor.connection
+        owns_transaction = not connection.in_transaction
+        if owns_transaction:
+            cursor.execute("BEGIN")
+        try:
+            cursor.execute(select_run_rows, (run_identity[1],))
+            return SQLiteStorage._sample_metric_logs_from_cursor(
+                cursor, max_points, scalar_only=scalar_only
+            )
+        finally:
+            if owns_transaction:
+                connection.rollback()
+
+    @staticmethod
+    def _sample_metric_logs_from_cursor(
+        cursor: sqlite3.Cursor,
+        max_points: int,
+        *,
+        scalar_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        head = cursor.fetchmany(max_points + 1)
+        if len(head) <= max_points:
+            return SQLiteStorage._metric_rows_to_log_dicts(
+                head, scalar_only=scalar_only
+            )
+
+        row_ids = array("q")
+        scanned_rows = chain.from_iterable(
+            SQLiteStorage._scan_metric_row_batches(cursor, head, row_ids)
         )
-        rows = cursor.fetchall()
-        rows = SQLiteStorage._subsample_metric_rows(
-            rows, max_points, scalar_only=scalar_only
-        )
-        return SQLiteStorage._metric_rows_to_log_dicts(rows, scalar_only=scalar_only)
+        del head
+        sampled_ids = [
+            row_ids[index]
+            for index in SQLiteStorage._sample_metric_row_indices(
+                scanned_rows, max_points, scalar_only=scalar_only
+            )
+        ]
+        logs: list[dict[str, Any]] = []
+        for start in range(0, len(sampled_ids), _METRIC_ROW_FETCH_CHUNK_SIZE):
+            chunk = sampled_ids[start : start + _METRIC_ROW_FETCH_CHUNK_SIZE]
+            cursor.execute(
+                f"""
+                SELECT id, timestamp, step, metrics
+                FROM metrics
+                WHERE id IN ({",".join("?" * len(chunk))})
+                """,
+                chunk,
+            )
+            rows_by_id = {row["id"]: row for row in cursor}
+            logs.extend(
+                SQLiteStorage._metric_rows_to_log_dicts(
+                    (rows_by_id[row_id] for row_id in chunk if row_id in rows_by_id),
+                    scalar_only=scalar_only,
+                )
+            )
+        return logs
 
     @staticmethod
     def get_logs(

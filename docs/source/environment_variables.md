@@ -190,6 +190,14 @@ When set to `1` or `true`, `trackio.init()` installs a `SIGTERM` handler that tu
 export TRACKIO_HANDLE_SIGTERM=1
 ```
 
+### `TRACKIO_TRACE_SESSIONS_DIR`
+
+Directory where Trackio writes the agent session `.jsonl` file it produces for every logged [trace](traces.md#viewing-traces-on-the-hugging-face-hub). By default these files are written to a `traces/` directory inside `TRACKIO_DIR` or, on a Hugging Face Space, to a `traces/` directory next to it so that they land in the Space's bucket.
+
+```bash
+export TRACKIO_TRACE_SESSIONS_DIR="/path/to/trace/sessions"
+```
+
 ### `TRACKIO_BUCKET_ID`
 
 The ID of the Hugging Face Bucket (e.g. `username/bucketname`) used to persist Trackio data when running on a Hugging Face Space. This is normally set automatically on the Space when it is created via `trackio.init(space_id=...)` or `trackio.sync(...)`; a bucket is auto-generated from the Space ID unless an explicit `bucket_id` is provided.

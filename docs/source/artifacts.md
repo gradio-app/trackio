@@ -81,6 +81,12 @@ Aliases are moving pointers: logging a new version with the same alias re-points
 
 If you log content identical to an existing version, Trackio reuses that version instead of creating a new one. Any explicit `aliases` you pass still rotate onto it, but `latest` is left where it is — re-logging identical (or older) content never moves it backward.
 
+To keep only the newest version of an artifact, for example a checkpoint that you overwrite throughout training, pass `overwrite=True`. After the new content is logged, every other version of the artifact is removed. Version numbers keep increasing, and files that other artifacts still use are preserved:
+
+```python
+trackio.log_artifact("checkpoints/last.pt", name="last-checkpoint", type="model", overwrite=True)
+```
+
 ## Using an artifact
 
 [`use_artifact`] fetches an artifact and records it as an **input** to the current run, which is what builds lineage between a consuming run and the artifact it used:
