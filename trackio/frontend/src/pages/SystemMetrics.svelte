@@ -18,6 +18,8 @@
     filterMetricsByRegex,
     processRunData,
     logsHaveNewData,
+    SOURCE_VALUES,
+    sourceValue,
   } from "../lib/dataProcessing.js";
   import { buildColorMap } from "../lib/stores.js";
   import {
@@ -493,6 +495,12 @@
           series_key: row.series_key,
           device: deviceLabel(groupName, subName),
           data_type: row.data_type,
+          ...(row[SOURCE_VALUES] && {
+            [SOURCE_VALUES]: {
+              [xColumn]: sourceValue(row, xColumn),
+              value: sourceValue(row, metric),
+            },
+          }),
         });
       }
     }
