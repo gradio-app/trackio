@@ -3055,20 +3055,38 @@ class SQLiteStorage:
         *,
         scalar_only: bool = False,
     ) -> list[dict[str, Any]]:
-        cursor.execute(
-            f"""
+        select_run_rows = f"""
             SELECT id, timestamp, step, metrics
             FROM metrics
             WHERE {run_identity[0]} = ?
             ORDER BY timestamp, id
-            """,
-            (run_identity[1],),
-        )
+            """
         if max_points is None or max_points < 1:
+            cursor.execute(select_run_rows, (run_identity[1],))
             return SQLiteStorage._metric_rows_to_log_dicts(
                 cursor, scalar_only=scalar_only
             )
 
+        connection = cursor.connection
+        owns_transaction = not connection.in_transaction
+        if owns_transaction:
+            cursor.execute("BEGIN")
+        try:
+            cursor.execute(select_run_rows, (run_identity[1],))
+            return SQLiteStorage._sample_metric_logs_from_cursor(
+                cursor, max_points, scalar_only=scalar_only
+            )
+        finally:
+            if owns_transaction:
+                connection.rollback()
+
+    @staticmethod
+    def _sample_metric_logs_from_cursor(
+        cursor: sqlite3.Cursor,
+        max_points: int,
+        *,
+        scalar_only: bool = False,
+    ) -> list[dict[str, Any]]:
         head = cursor.fetchmany(max_points + 1)
         if len(head) <= max_points:
             return SQLiteStorage._metric_rows_to_log_dicts(

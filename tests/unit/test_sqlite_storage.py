@@ -435,6 +435,41 @@ def test_get_logs_batch_holds_a_bounded_number_of_rows_when_sampling(
     assert 0 < peak_live_rows <= 2 * max_points
 
 
+def test_get_logs_batch_samples_and_fetches_from_one_snapshot(temp_dir, monkeypatch):
+    SQLiteStorage.bulk_log(
+        "proj1", "run", [{"loss": float(i)} for i in range(6)], steps=list(range(6))
+    )
+    db_path = SQLiteStorage.get_project_db_path("proj1")
+
+    def poll():
+        batch = SQLiteStorage.get_logs_batch("proj1", [{"run": "run"}], max_points=2)
+        return [log["step"] for log in batch[0]["logs"]]
+
+    before = poll()
+    assert before == [0, 5]
+
+    sample_indices = SQLiteStorage._sample_metric_row_indices
+    deleted = []
+
+    def sample_then_delete_last_step(rows, max_points, *, scalar_only=False):
+        indices = sample_indices(rows, max_points, scalar_only=scalar_only)
+        with sqlite3.connect(db_path, timeout=5) as other:
+            deleted.append(other.execute("DELETE FROM metrics WHERE step = 5").rowcount)
+        return indices
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            SQLiteStorage,
+            "_sample_metric_row_indices",
+            staticmethod(sample_then_delete_last_step),
+        )
+        during = poll()
+
+    assert deleted == [1]
+    assert during == before
+    assert poll() == [0, 4]
+
+
 def test_spaces_logs_cache_invalidated_by_writes_without_mtime_change(
     temp_dir, monkeypatch
 ):
