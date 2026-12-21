@@ -2,7 +2,10 @@
   import { onMount, tick } from "svelte";
   import embed from "vega-embed";
   import * as vega from "vega";
-  import { buildColorSpecKey } from "../lib/dataProcessing.js";
+  import {
+    buildColorSpecKey,
+    originalRowsToCSV,
+  } from "../lib/dataProcessing.js";
   import { visibleLegendEntries } from "../lib/legend.js";
   import {
     createVegaViewManager,
@@ -427,22 +430,8 @@
   }
 
   function downloadCSV() {
-    if (!data || data.length === 0) return;
-    const originals = data.filter((d) => d.data_type === "original" || !d.data_type);
-    if (originals.length === 0) return;
-
-    const cols = Object.keys(originals[0]).filter((k) => k !== "data_type");
-    const header = cols.map((c) => /[,"]/.test(c) ? `"${c.replace(/"/g, '""')}"` : c).join(",");
-    const rows = originals.map((row) =>
-      cols.map((c) => {
-        const v = row[c];
-        if (v == null) return "";
-        if (typeof v === "string" && (v.includes(",") || v.includes('"')))
-          return `"${v.replace(/"/g, '""')}"`;
-        return v;
-      }).join(","),
-    );
-    const csv = [header, ...rows].join("\n");
+    const csv = originalRowsToCSV(data);
+    if (csv == null) return;
     const blob = new Blob([csv], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
