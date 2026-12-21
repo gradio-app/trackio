@@ -1,0 +1,6 @@
+name = "resnet"
+defaultTargets = ["ResNet"]
+
+[[lean_lib]]
+name = "ResNet"
+roots = ["Trackio", "Paper", "ResnetCifar10", "Claims"]
