@@ -359,6 +359,134 @@ export function downsample(data, x, y, colorField, xLim, extraFields = []) {
   return downsampleImpl(data, x, y, colorField, xLim, extraFields);
 }
 
+export function matchesPattern(metric, pattern) {
+  if (pattern === metric) return true;
+  if (pattern.endsWith("/*") && metric.startsWith(pattern.slice(0, -1))) return true;
+  if (pattern.includes("*")) {
+    const re = new RegExp("^" + pattern.replace(/\*/g, ".*") + "$");
+    return re.test(metric);
+  }
+  return false;
+}
+
+export function parseCombinedPlots(spec) {
+  if (typeof spec !== "string") return [];
+  const plots = [];
+  for (const entry of spec.split(";")) {
+    const eq = entry.indexOf("=");
+    const name = eq === -1 ? "" : entry.slice(0, eq).trim();
+    const patterns = (eq === -1 ? entry : entry.slice(eq + 1))
+      .split(",")
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (patterns.length === 0) continue;
+    plots.push({ name: name || patterns.join(", "), patterns });
+  }
+  return plots;
+}
+
+export function resolveCombinedPlots(combinedPlots, metrics, metricFilter = "") {
+  const resolved = [];
+  for (const plot of combinedPlots ?? []) {
+    const members = [];
+    for (const pattern of plot.patterns) {
+      const matched = metrics.filter((m) => matchesPattern(m, pattern)).sort();
+      for (const m of matched) {
+        if (!members.includes(m)) members.push(m);
+      }
+    }
+    if (members.length === 0) continue;
+    if (
+      metricFilter &&
+      filterMetricsByRegex([plot.name, ...members], metricFilter).length === 0
+    ) {
+      continue;
+    }
+    resolved.push({ name: plot.name, metrics: members });
+  }
+  return resolved;
+}
+
+export function computeCombinedPlotData(masterData, xColumn, metrics, xLim) {
+  const empty = { data: [], yExtent: undefined, singlePointMetrics: [] };
+  if (!metrics || metrics.length === 0) return empty;
+
+  const series = new Map();
+  for (const metric of metrics) {
+    for (const row of masterData) {
+      const value = row[metric];
+      if (value == null) continue;
+      const seriesId = `${row.series_key || row.run || ""}\0${metric}`;
+      const key = `${seriesId}\0${row.data_type || "original"}`;
+      if (!series.has(key)) series.set(key, []);
+      series.get(key).push({
+        [xColumn]: row[xColumn],
+        value,
+        run: row.run,
+        series_key: row.series_key,
+        metric,
+        series_id: seriesId,
+        data_type: row.data_type,
+        ...(row[SOURCE_VALUES] && {
+          [SOURCE_VALUES]: {
+            [xColumn]: sourceValue(row, xColumn),
+            value: sourceValue(row, metric),
+          },
+        }),
+      });
+    }
+  }
+
+  const maxPointsPerMetric = new Map();
+  let relevant = [];
+  for (const rows of series.values()) {
+    if (!rows[0].data_type || rows[0].data_type === "original") {
+      const metric = rows[0].metric;
+      maxPointsPerMetric.set(
+        metric,
+        Math.max(maxPointsPerMetric.get(metric) ?? 0, rows.length),
+      );
+    }
+    if (!xLim) {
+      relevant.push(...rows);
+      continue;
+    }
+    rows.sort((a, b) => a[xColumn] - b[xColumn]);
+    let lo = 0;
+    let hi = rows.length - 1;
+    while (lo < rows.length && rows[lo][xColumn] < xLim[0]) lo++;
+    while (hi >= 0 && rows[hi][xColumn] > xLim[1]) hi--;
+    lo = Math.max(0, lo - 1);
+    hi = Math.min(rows.length - 1, hi + 1);
+    relevant.push(...rows.slice(lo, hi + 1));
+  }
+  if (relevant.length === 0) return empty;
+
+  let yMin = Infinity;
+  let yMax = -Infinity;
+  for (const row of relevant) {
+    if (row.data_type && row.data_type !== "original") continue;
+    if (row.value < yMin) yMin = row.value;
+    if (row.value > yMax) yMax = row.value;
+  }
+
+  const data = downsample(relevant, xColumn, "value", "series_id", xLim, [
+    "run",
+    "series_key",
+    "metric",
+  ]).data.map((row) => {
+    const out = { ...row };
+    delete out.series_id;
+    return out;
+  });
+
+  return {
+    data,
+    yExtent: yMin !== Infinity ? [yMin, yMax] : undefined,
+    singlePointMetrics: metrics.filter((m) => maxPointsPerMetric.get(m) === 1),
+  };
+}
+
 export function groupMetricsByPrefix(metrics, plotOrder = []) {
   const noPrefix = [];
   const withPrefix = {};
@@ -395,16 +523,6 @@ export function groupMetricsByPrefix(metrics, plotOrder = []) {
     }
     remaining.sort();
     return [...ordered, ...remaining];
-  }
-
-  function matchesPattern(metric, pattern) {
-    if (pattern === metric) return true;
-    if (pattern.endsWith("/*") && metric.startsWith(pattern.slice(0, -1))) return true;
-    if (pattern.includes("*")) {
-      const re = new RegExp("^" + pattern.replace(/\*/g, ".*") + "$");
-      return re.test(metric);
-    }
-    return false;
   }
 
   function getGroupPriority(groupName) {

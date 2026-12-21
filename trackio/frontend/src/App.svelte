@@ -50,6 +50,7 @@
     setArtifactSelectionParams,
     clearArtifactSelectionParams,
   } from "./lib/router.js";
+  import { parseCombinedPlots } from "./lib/dataProcessing.js";
   import Settings from "./pages/Settings.svelte";
   import { initTheme, isDark, onThemeChange } from "./lib/theme.js";
   import { applyUrlTokens } from "./lib/urlTokens.js";
@@ -138,6 +139,7 @@
   let appBootstrapReady = $state(false);
   let logoUrls = $state(DEFAULT_LOGO_URLS);
   let plotOrder = $state([]);
+  let combinedPlots = $state([]);
   let tableTruncateLength = $state(250);
   let readOnlySource = $state(null);
   let spaceId = $state(null);
@@ -457,6 +459,11 @@
       metricFilter = metricFilterFromLegacyMetricsParam(metricsLegacyParam);
     }
 
+    const combinedPlotsParam = getQueryParam("combined_plots");
+    if (combinedPlotsParam) {
+      combinedPlots = parseCombinedPlots(combinedPlotsParam);
+    }
+
     if (getQueryParam("accordion") === "hidden") {
       showHeaders = false;
     }
@@ -513,6 +520,9 @@
             if (settings.logo_urls) logoUrls = settings.logo_urls;
             if (settings.color_palette) setColorPalette(settings.color_palette);
             if (settings.plot_order) plotOrder = settings.plot_order;
+            if (settings.combined_plots && !getQueryParam("combined_plots")) {
+              combinedPlots = parseCombinedPlots(settings.combined_plots);
+            }
             if (settings.table_truncate_length) tableTruncateLength = settings.table_truncate_length;
             if (settings.media_dir) setMediaDir(settings.media_dir);
             if (settings.space_id) spaceId = settings.space_id;
@@ -707,6 +717,7 @@
           {showComparer}
           {appBootstrapReady}
           {plotOrder}
+          {combinedPlots}
           {realtimeEnabled}
           bind:metricColumns
         />

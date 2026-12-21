@@ -22,7 +22,9 @@
     colorLabel = "",
     dashField = "",
     dashLabel = "",
+    dashOrder = [],
     yLabel = "",
+    exportName = "",
     colorMap = {},
     title = "",
     xLim = null,
@@ -96,13 +98,17 @@
     ];
     for (const d of data) {
       const name = d[dashField];
-      if (name && !seen.has(name)) {
-        seen.add(name);
-        entries.push({
-          name,
-          pattern: patterns[entries.length % patterns.length],
-        });
-      }
+      if (name) seen.add(name);
+    }
+    const names = [
+      ...dashOrder.filter((name) => seen.has(name)),
+      ...[...seen].filter((name) => !dashOrder.includes(name)),
+    ];
+    for (const name of names) {
+      entries.push({
+        name,
+        pattern: patterns[entries.length % patterns.length],
+      });
     }
     return entries;
   });
@@ -436,7 +442,7 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${(y || "data").replace(/\//g, "_")}.csv`;
+    a.download = `${(exportName || y || "data").replace(/\//g, "_")}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -450,7 +456,7 @@
       const url = await view.toImageURL("png", 4);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${(y || "chart").replace(/\//g, "_")}.png`;
+      a.download = `${(exportName || y || "chart").replace(/\//g, "_")}.png`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);

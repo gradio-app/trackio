@@ -21,6 +21,7 @@ def test_get_settings_default_values(monkeypatch):
     monkeypatch.delenv("TRACKIO_LOGO_DARK_URL", raising=False)
     monkeypatch.delenv("TRACKIO_COLOR_PALETTE", raising=False)
     monkeypatch.delenv("TRACKIO_PLOT_ORDER", raising=False)
+    monkeypatch.delenv("TRACKIO_COMBINED_PLOTS", raising=False)
     monkeypatch.delenv("TRACKIO_TABLE_TRUNCATE_LENGTH", raising=False)
 
     result = server.get_settings()
@@ -29,7 +30,20 @@ def test_get_settings_default_values(monkeypatch):
     assert "dark" in result["logo_urls"]
     assert result["color_palette"] == utils.DEFAULT_COLOR_PALETTE
     assert result["plot_order"] == []
+    assert result["combined_plots"] == ""
     assert result["table_truncate_length"] == 250
+
+
+def test_get_settings_combined_plots(monkeypatch):
+    monkeypatch.setenv(
+        "TRACKIO_COMBINED_PLOTS", " loss=train/loss,eval/loss;acc=eval/acc,baseline/* "
+    )
+
+    result = server.get_settings()
+
+    assert (
+        result["combined_plots"] == "loss=train/loss,eval/loss;acc=eval/acc,baseline/*"
+    )
 
 
 def test_custom_logos(monkeypatch):

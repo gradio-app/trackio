@@ -20,6 +20,8 @@
     groupMetricsByPrefix,
     filterMetricsByRegex,
     computeMetricPlotData,
+    computeCombinedPlotData,
+    resolveCombinedPlots,
     logsHaveNewData,
   } from "../lib/dataProcessing.js";
   import { buildColorMap } from "../lib/stores.js";
@@ -45,6 +47,7 @@
     showComparer = false,
     appBootstrapReady = false,
     plotOrder = [],
+    combinedPlots = [],
     realtimeEnabled = true,
     // eslint-disable-next-line no-useless-assignment -- bindable out-prop to parent
     metricColumns = $bindable([]),
@@ -77,6 +80,10 @@
   });
 
   let groupNames = $derived(Object.keys(metricGroups));
+
+  let combinedCharts = $derived(
+    resolveCombinedPlots(combinedPlots, metrics, metricFilter),
+  );
 
   let filteredHistogramMetrics = $derived(
     metricFilter
@@ -390,6 +397,7 @@
     const clip = visibleClipRect(pageElement);
     const names = [];
     for (const el of pageElement.querySelectorAll(".plot-container[data-metric]")) {
+      if (el.closest(".combined-plot")) continue;
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) continue;
       const visibleHeight = Math.min(rect.bottom, clip.bottom) - Math.max(rect.top, clip.top);
@@ -464,6 +472,52 @@
     {#if showComparer}
       <RunComparer runs={selectedRuns} {runConfigs} {colorMap} />
     {/if}
+    {#if combinedCharts.length > 0}
+      <Accordion
+        label="combined ({combinedCharts.length})"
+        open={true}
+        hidden={!showHeaders}
+      >
+        <div
+          class="plot-grid"
+          class:auto={autoLayout}
+          style="--cols: {getGroupCols(combinedCharts)}"
+        >
+          {#each combinedCharts as chart}
+            {@const plotResult = computeCombinedPlotData(masterData, xColumn, chart.metrics, xLim)}
+            {#if plotResult.data.length > 0}
+              <div class="combined-plot" data-combined-plot={chart.name}>
+                <LinePlot
+                  data={plotResult.data}
+                  x={xColumn}
+                  y="value"
+                  yLabel={chart.name}
+                  title={chart.name}
+                  exportName={chart.name}
+                  colorField="series_key"
+                  colorDisplayField="run"
+                  colorLabel="Run"
+                  dashField="metric"
+                  dashLabel="Metric"
+                  dashOrder={chart.metrics}
+                  {colorMap}
+                  {xLim}
+                  yExtent={plotResult.yExtent}
+                  onSelect={handlePlotSelect}
+                  onResetZoom={handleResetZoom}
+                />
+                {#if plotResult.singlePointMetrics.length > 0}
+                  <div class="combined-plot-note">
+                    Logged only once, so no line is drawn: {plotResult.singlePointMetrics.join(", ")}
+                  </div>
+                {/if}
+              </div>
+            {/if}
+          {/each}
+        </div>
+      </Accordion>
+    {/if}
+
     {#each groupNames as groupName}
       {@const group = metricGroups[groupName]}
       {@const directKey = `${groupName}:direct`}
@@ -642,6 +696,16 @@
   .plot-grid :global(.plot-container) {
     min-width: 0;
     width: 100%;
+  }
+  .combined-plot {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .combined-plot-note {
+    margin-top: 4px;
+    font-size: 12px;
+    color: var(--body-text-color-subdued, #6b7280);
   }
   .subgroup-list {
     margin-top: 16px;
