@@ -82,6 +82,16 @@ wandb.log({"training_results": table})
 wandb.finish()
 ```
 
+### Unsupported Features
+
+A few `wandb` classes do not have a Trackio implementation yet: `ArtifactTTL`, `Classes`, `Config`, `EvalTable`, `Graph`, `JoinedTable`, `Molecule`, `Plotly`, and `Settings`. These names can still be imported from `trackio`, so a script that only imports them keeps working, but creating an instance raises a `NotImplementedError` that names the missing feature:
+
+```
+NotImplementedError: trackio.Molecule is not implemented yet. If you need this feature, please open a GitHub issue in the Trackio repository: https://github.com/gradio-app/trackio/issues/new
+```
+
+For `Plotly`, you can pass the Plotly figure directly to `log` or wrap it in [`Html`] instead (see [Logging HTML and figures](track.md#logging-html-and-figures)).
+
 
 ## Neptune (`neptune`)
 
