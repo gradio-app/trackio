@@ -51,6 +51,14 @@
     title: Running with TRL
   - local: rapidfireai_integration
     title: Running with RapidFire AI
+  - local: zenml_integration
+    title: Running with ZenML
+  - local: llama_factory_integration
+    title: Running with LLaMA-Factory
+  - local: optuna_integration
+    title: Running with Optuna
+  - local: flyte_integration
+    title: Running with Flyte
   title: Integration
 - sections:
   - local: api
