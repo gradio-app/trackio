@@ -1,6 +1,6 @@
 # Transformers Integration
 
-Trackio integrates natively with Transformers so you can log metrics with minimal setup. Ensure you have the latest version of `transformers` installed (version 4.54.0 or higher).
+Trackio integrates natively with Transformers so you can log metrics with minimal setup. Ensure you have a recent version of `transformers` installed (version 5.15.0 or higher). The examples on this page were tested with `transformers` 5.15.0 and 5.27.1 and `trackio` 0.47.0.
 
 ```python
 import numpy as np
@@ -41,7 +41,7 @@ trainer = Trainer(
 trainer.train()
 ```
 
-Each evaluation is logged under the `eval/` prefix (for example `eval/loss`), along with any metrics returned by your `compute_metrics` function, so they appear in their own group in the dashboard. Metrics from `trainer.predict()` are logged under `test/`.
+Each evaluation is logged under the `eval/` prefix (for example `eval/loss`), along with any metrics returned by your `compute_metrics` function, so they appear in their own group in the dashboard. If you call `trainer.predict()` after `trainer.train()`, its metrics are logged to the same run under `test/`.
 
 ## Configuring Project and Space
 
