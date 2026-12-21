@@ -130,6 +130,34 @@ You can log reports multiple times during a run (for example, one report per che
 
 For a complete runnable script, see `examples/training-with-report.py`.
 
+#### Example: recording a dataset audit with a training run
+
+A report does not need its own step. If you check your dataset before training (for example with a data-quality or dataset-audit tool), you can keep the result with the run it belongs to: put the identifying fields in the run's config, and attach the findings as a [`Markdown`] report to the first training log.
+
+```python
+audit_config = {
+    "dataset/id": "username/my-dataset",
+    "dataset/revision": "a1b2c3d",
+    "audit/tool_version": "1.4.0",
+    "audit/episodes_passed": 9,
+    "audit/episodes_flagged": 1,
+}
+audit_markdown = """## Dataset audit
+
+**Flagged:** episode `000008`, blurry gripper camera.
+"""
+
+trackio.init(project="my_project", config=audit_config)
+for step, loss in enumerate(losses):
+    payload = {"train/loss": loss}
+    if step == 0:
+        payload["dataset_audit"] = trackio.Markdown(audit_markdown)
+    trackio.log(payload, step=step)
+trackio.finish()
+```
+
+The config fields appear with the run's configuration, so you can see which dataset revision each run trained on, and the findings appear on the **Reports** page. Because the report shares step 0 with the first loss value, it does not add a row to the run's history.
+
 ### Logging images
 
 You can log images using the [`Image`] class.
