@@ -1,5 +1,14 @@
 # trackio
 
+## 0.47.1
+
+### Features
+
+- [#788](https://github.com/gradio-app/trackio/pull/788) [`66ded19`](https://github.com/gradio-app/trackio/commit/66ded19bdbcb66a2f882b3600076e4b7d7b547a1) - Keep the original step and metric values in a line chart's downloaded CSV when log-scale axes are on.  Thanks @abidlabs!
+- [#790](https://github.com/gradio-app/trackio/pull/790) [`64ce7fa`](https://github.com/gradio-app/trackio/commit/64ce7fa9c5e928fa30258e512a2fe682c27aad73) - Use far less memory when restoring wide, sparse projects from Parquet, and stop re-reading unchanged runs on every local dashboard poll.  Thanks @abidlabs!
+- [#791](https://github.com/gradio-app/trackio/pull/791) [`3bd974c`](https://github.com/gradio-app/trackio/commit/3bd974ce7421db1cca5e0d9a6d6aa526970343fd) - Make `trackio freeze --help` and `trackio sync --help` say that `--private` is not supported for static Spaces.  Thanks @abidlabs!
+- [#789](https://github.com/gradio-app/trackio/pull/789) [`8c28d25`](https://github.com/gradio-app/trackio/commit/8c28d25d37ded16a17bcc3e5367e4af11a1acca0) - Use much less memory when the dashboard reads long runs.  Thanks @abidlabs!
+
 ## 0.47.0
 
 ### Features
