@@ -7,7 +7,7 @@ import sqlite3
 import sys
 import time
 import uuid
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -567,6 +567,7 @@ class SQLiteStorage:
     _scheduler_lock = Lock()
 
     _PARQUET_METADATA_KEY = b"trackio"
+    _PARQUET_IMPORT_BATCH_ROWS = 1024
     _PARQUET_KEY_PREFIX = "__trackio_key__"
     _PARQUET_NULL_KEYS_COLUMN = "__trackio_null_keys__"
     _PARQUET_JSON_COLUMNS: dict[str, str] = {
@@ -1602,13 +1603,50 @@ class SQLiteStorage:
         return pq.read_table(parquet_path).to_pylist()
 
     @staticmethod
-    def _read_flattened_parquet(
+    def _iter_flattened_parquet(
         parquet_path: Path,
-    ) -> tuple[list[dict[str, object]], dict[str, Any] | None]:
+        table: str,
+        batch_size: int | None = None,
+    ) -> tuple[Iterator[list[dict[str, object]]], dict[str, Any] | None]:
         _, pq = SQLiteStorage._require_pyarrow()
-        table = pq.read_table(parquet_path)
-        raw = (table.schema.metadata or {}).get(SQLiteStorage._PARQUET_METADATA_KEY)
-        return table.to_pylist(), orjson.loads(raw) if raw else None
+        raw = (pq.read_schema(parquet_path).metadata or {}).get(
+            SQLiteStorage._PARQUET_METADATA_KEY
+        )
+        dense_columns = {
+            *SQLiteStorage._PARQUET_STRUCTURAL_COLUMNS[table],
+            SQLiteStorage._PARQUET_JSON_COLUMNS[table],
+        }
+        return (
+            SQLiteStorage._iter_sparse_parquet_rows(
+                parquet_path,
+                dense_columns,
+                batch_size or SQLiteStorage._PARQUET_IMPORT_BATCH_ROWS,
+            ),
+            orjson.loads(raw) if raw else None,
+        )
+
+    @staticmethod
+    def _iter_sparse_parquet_rows(
+        parquet_path: Path,
+        dense_columns: set[str],
+        batch_size: int,
+    ) -> Iterator[list[dict[str, object]]]:
+        _, pq = SQLiteStorage._require_pyarrow()
+        import pyarrow.compute as pc
+
+        with pq.ParquetFile(parquet_path) as parquet_file:
+            for batch in parquet_file.iter_batches(batch_size=batch_size):
+                rows: list[dict[str, object]] = [{} for _ in range(batch.num_rows)]
+                for name, column in zip(batch.schema.names, batch.columns):
+                    if name in dense_columns or column.null_count == 0:
+                        for row, value in zip(rows, column.to_pylist()):
+                            row[name] = value
+                    elif column.null_count < len(column):
+                        indices = pc.indices_nonzero(column.is_valid()).to_pylist()
+                        values = column.drop_null().to_pylist()
+                        for index, value in zip(indices, values):
+                            rows[index][name] = value
+                yield rows
 
     @staticmethod
     def _normalize_json_column_value(value: object) -> object:
@@ -1667,18 +1705,48 @@ class SQLiteStorage:
         rows: list[dict[str, object]],
         columns: list[str],
     ) -> None:
+        SQLiteStorage._replace_table_row_batches(db_path, table, [rows], columns)
+
+    @staticmethod
+    def _replace_table_row_batches(
+        db_path: Path,
+        table: str,
+        row_batches: Iterable[list[dict[str, object]]],
+        columns: list[str],
+    ) -> None:
+        placeholders = ", ".join(["?"] * len(columns))
+        insert_sql = (
+            f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({placeholders})"
+        )
         with SQLiteStorage._get_connection(
             db_path, configure_pragmas=False, row_factory=None
         ) as conn:
             cursor = conn.cursor()
             cursor.execute(f"DELETE FROM {table}")
-            if rows:
-                placeholders = ", ".join(["?"] * len(columns))
+            for rows in row_batches:
                 cursor.executemany(
-                    f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({placeholders})",
-                    [[row.get(column) for column in columns] for row in rows],
+                    insert_sql,
+                    ([row.get(column) for column in columns] for row in rows),
                 )
             conn.commit()
+
+    @staticmethod
+    def _import_flattened_parquet(
+        parquet_path: Path, db_path: Path, table: str, columns: list[str]
+    ) -> None:
+        row_batches, metadata = SQLiteStorage._iter_flattened_parquet(
+            parquet_path, table
+        )
+        SQLiteStorage.init_db(db_path.stem)
+        SQLiteStorage._replace_table_row_batches(
+            db_path,
+            table,
+            (
+                SQLiteStorage._rows_to_sql_table_rows(rows, table, metadata)
+                for rows in row_batches
+            ),
+            columns,
+        )
 
     @staticmethod
     def _parquet_is_current(db_path: Path, parquet_path: Path) -> bool:
@@ -1977,16 +2045,10 @@ class SQLiteStorage:
 
             SQLiteStorage._cleanup_wal_sidecars(db_path)
 
-            rows, metadata = SQLiteStorage._read_flattened_parquet(parquet_path)
-            project = db_path.stem
-            SQLiteStorage.init_db(project)
-            metrics_rows = SQLiteStorage._rows_to_sql_table_rows(
-                rows, "metrics", metadata
-            )
-            SQLiteStorage._replace_table_rows(
+            SQLiteStorage._import_flattened_parquet(
+                parquet_path,
                 db_path,
                 "metrics",
-                metrics_rows,
                 [
                     "id",
                     "run_id",
@@ -2008,15 +2070,10 @@ class SQLiteStorage:
             if project_name not in imported_projects and not db_path.exists():
                 continue
 
-            rows, metadata = SQLiteStorage._read_flattened_parquet(parquet_path)
-            SQLiteStorage.init_db(project_name)
-            system_rows = SQLiteStorage._rows_to_sql_table_rows(
-                rows, "system_metrics", metadata
-            )
-            SQLiteStorage._replace_table_rows(
+            SQLiteStorage._import_flattened_parquet(
+                parquet_path,
                 db_path,
                 "system_metrics",
-                system_rows,
                 [
                     "id",
                     "run_id",
@@ -2037,15 +2094,10 @@ class SQLiteStorage:
             if project_name not in imported_projects and not db_path.exists():
                 continue
 
-            rows, metadata = SQLiteStorage._read_flattened_parquet(parquet_path)
-            SQLiteStorage.init_db(project_name)
-            config_rows = SQLiteStorage._rows_to_sql_table_rows(
-                rows, "configs", metadata
-            )
-            SQLiteStorage._replace_table_rows(
+            SQLiteStorage._import_flattened_parquet(
+                parquet_path,
                 db_path,
                 "configs",
-                config_rows,
                 ["id", "run_id", "run_name", "config", "created_at"],
             )
 
