@@ -77,6 +77,28 @@ export TRACKIO_PLOT_ORDER="train/loss,val/loss"
 
 > **Note:** For remote Trackio Spaces, this environment variable is only applied when the Space is first created via `trackio.init(space_id=...)`. To change the plot order on an existing Space, update the `TRACKIO_PLOT_ORDER` Space variable directly in the Hugging Face Space settings.
 
+### `TRACKIO_COMBINED_PLOTS`
+
+Adds charts to the Metrics page that overlay several metrics on shared axes, for example `train/loss` together with `eval/loss`, or a metric together with baseline and ceiling reference values logged in the same run. By default every metric gets its own chart; this variable is opt-in and does not change or remove the per-metric charts.
+
+Charts are separated by `;`. Each chart is an optional name followed by `=` and a comma-separated list of metric patterns. The patterns use the same syntax as `TRACKIO_PLOT_ORDER` (exact names, `train/*`, `*gpu*`).
+
+```bash
+export TRACKIO_COMBINED_PLOTS="loss=train/loss,eval/loss;accuracy=eval/accuracy,baseline/*,oracle/*"
+```
+
+**Behavior:**
+- Combined charts appear in a `combined` section at the top of the Metrics page, in the order they are declared
+- Each line is one run and one metric: color identifies the run (the same color as everywhere else in the dashboard) and the dash pattern identifies the metric, with a legend for each
+- Smoothing, log scale, the x-axis selection, zoom and CSV download apply to combined charts the same way as to other charts. The CSV has one row per point with `run`, `metric` and `value` columns
+- A chart is only shown when at least one of its patterns matches a metric logged by the selected runs
+- With a metric filter, a combined chart is shown when the filter matches its name or any of its metrics
+- A metric that was logged only once has no line to draw; it is listed in a note under the chart
+
+The same value can be passed in the dashboard URL as the `combined_plots` query parameter, which takes precedence over the environment variable.
+
+> **Note:** For remote Trackio Spaces, this environment variable is only applied when the Space is first created via `trackio.init(space_id=...)`. To change the combined charts on an existing Space, update the `TRACKIO_COMBINED_PLOTS` Space variable directly in the Hugging Face Space settings, or use the `combined_plots` query parameter.
+
 ### `TRACKIO_THEME`
 
 Sets the theme for the Trackio dashboard. Can be a built-in Gradio theme name or a theme from the Hugging Face Hub.

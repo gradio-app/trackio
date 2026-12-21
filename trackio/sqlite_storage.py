@@ -1899,6 +1899,7 @@ class SQLiteStorage:
                 for item in os.environ.get("TRACKIO_PLOT_ORDER", "").split(",")
                 if item.strip()
             ],
+            "combined_plots": os.environ.get("TRACKIO_COMBINED_PLOTS", "").strip(),
         }
         with open(output_dir / "settings.json", "w") as f:
             json_mod.dump(settings, f)

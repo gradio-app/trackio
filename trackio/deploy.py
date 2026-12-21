@@ -552,6 +552,10 @@ def deploy_as_space(
         )
     if plot_order := os.environ.get("TRACKIO_PLOT_ORDER"):
         huggingface_hub.add_space_variable(space_id, "TRACKIO_PLOT_ORDER", plot_order)
+    if combined_plots := os.environ.get("TRACKIO_COMBINED_PLOTS"):
+        huggingface_hub.add_space_variable(
+            space_id, "TRACKIO_COMBINED_PLOTS", combined_plots
+        )
     if theme := os.environ.get("TRACKIO_THEME"):
         huggingface_hub.add_space_variable(space_id, "TRACKIO_THEME", theme)
     huggingface_hub.add_space_variable(space_id, "GRADIO_MCP_SERVER", "True")

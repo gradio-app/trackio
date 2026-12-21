@@ -521,6 +521,7 @@ export async function getSettings() {
     },
     color_palette: settings.color_palette || [],
     plot_order: settings.plot_order || [],
+    combined_plots: settings.combined_plots || "",
     table_truncate_length: 250,
   };
 }

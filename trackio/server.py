@@ -1268,6 +1268,7 @@ def get_settings() -> dict[str, Any]:
             for item in os.environ.get("TRACKIO_PLOT_ORDER", "").split(",")
             if item.strip()
         ],
+        "combined_plots": os.environ.get("TRACKIO_COMBINED_PLOTS", "").strip(),
         "table_truncate_length": int(
             os.environ.get("TRACKIO_TABLE_TRUNCATE_LENGTH", "250")
         ),
