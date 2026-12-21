@@ -1603,52 +1603,54 @@ class SQLiteStorage:
         return pq.read_table(parquet_path).to_pylist()
 
     @staticmethod
-    def _iter_flattened_parquet(
+    @contextmanager
+    def _open_flattened_parquet(
         parquet_path: Path,
         table: str,
         batch_size: int | None = None,
-    ) -> tuple[Iterator[list[dict[str, object]]], dict[str, Any] | None]:
+    ) -> Generator[
+        tuple[Iterator[list[dict[str, object]]], dict[str, Any] | None], None, None
+    ]:
         _, pq = SQLiteStorage._require_pyarrow()
-        raw = (pq.read_schema(parquet_path).metadata or {}).get(
-            SQLiteStorage._PARQUET_METADATA_KEY
-        )
         dense_columns = {
             *SQLiteStorage._PARQUET_STRUCTURAL_COLUMNS[table],
             SQLiteStorage._PARQUET_JSON_COLUMNS[table],
         }
-        return (
-            SQLiteStorage._iter_sparse_parquet_rows(
-                parquet_path,
-                dense_columns,
-                batch_size or SQLiteStorage._PARQUET_IMPORT_BATCH_ROWS,
-            ),
-            orjson.loads(raw) if raw else None,
-        )
+        with pq.ParquetFile(parquet_path) as parquet_file:
+            raw = (parquet_file.schema_arrow.metadata or {}).get(
+                SQLiteStorage._PARQUET_METADATA_KEY
+            )
+            yield (
+                SQLiteStorage._iter_sparse_parquet_rows(
+                    parquet_file,
+                    dense_columns,
+                    batch_size or SQLiteStorage._PARQUET_IMPORT_BATCH_ROWS,
+                ),
+                orjson.loads(raw) if raw else None,
+            )
 
     @staticmethod
     def _iter_sparse_parquet_rows(
-        parquet_path: Path,
+        parquet_file: Any,
         dense_columns: set[str],
         batch_size: int,
     ) -> Iterator[list[dict[str, object]]]:
-        _, pq = SQLiteStorage._require_pyarrow()
         import pyarrow.compute as pc
 
-        with pq.ParquetFile(parquet_path) as parquet_file:
-            for batch in parquet_file.iter_batches(batch_size=batch_size):
-                rows: list[dict[str, object]] = [{} for _ in range(batch.num_rows)]
-                for name, column in zip(batch.schema.names, batch.columns):
-                    if name in dense_columns or column.null_count == 0:
-                        for row, value in zip(rows, column.to_pylist()):
-                            row[name] = value
-                    elif column.null_count < len(column):
-                        indices = pc.call_function(
-                            "indices_nonzero", [column.is_valid()]
-                        ).to_pylist()
-                        values = column.drop_null().to_pylist()
-                        for index, value in zip(indices, values):
-                            rows[index][name] = value
-                yield rows
+        for batch in parquet_file.iter_batches(batch_size=batch_size):
+            rows: list[dict[str, object]] = [{} for _ in range(batch.num_rows)]
+            for name, column in zip(batch.schema.names, batch.columns):
+                if name in dense_columns or column.null_count == 0:
+                    for row, value in zip(rows, column.to_pylist()):
+                        row[name] = value
+                elif column.null_count < len(column):
+                    indices = pc.call_function(
+                        "indices_nonzero", [column.is_valid()]
+                    ).to_pylist()
+                    values = column.drop_null().to_pylist()
+                    for index, value in zip(indices, values):
+                        rows[index][name] = value
+            yield rows
 
     @staticmethod
     def _normalize_json_column_value(value: object) -> object:
@@ -1736,19 +1738,20 @@ class SQLiteStorage:
     def _import_flattened_parquet(
         parquet_path: Path, db_path: Path, table: str, columns: list[str]
     ) -> None:
-        row_batches, metadata = SQLiteStorage._iter_flattened_parquet(
-            parquet_path, table
-        )
-        SQLiteStorage.init_db(db_path.stem)
-        SQLiteStorage._replace_table_row_batches(
-            db_path,
-            table,
-            (
-                SQLiteStorage._rows_to_sql_table_rows(rows, table, metadata)
-                for rows in row_batches
-            ),
-            columns,
-        )
+        with SQLiteStorage._open_flattened_parquet(parquet_path, table) as (
+            row_batches,
+            metadata,
+        ):
+            SQLiteStorage.init_db(db_path.stem)
+            SQLiteStorage._replace_table_row_batches(
+                db_path,
+                table,
+                (
+                    SQLiteStorage._rows_to_sql_table_rows(rows, table, metadata)
+                    for rows in row_batches
+                ),
+                columns,
+            )
 
     @staticmethod
     def _parquet_is_current(db_path: Path, parquet_path: Path) -> bool:

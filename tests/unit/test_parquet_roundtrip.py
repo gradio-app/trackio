@@ -1,4 +1,6 @@
 import os
+from contextlib import contextmanager
+from pathlib import Path
 
 import pyarrow.parquet as pq
 import pytest
@@ -81,13 +83,18 @@ def test_wide_sparse_import_streams_bounded_sparse_batches(temp_dir, monkeypatch
     assert "explicit_null" not in logs[1]
 
     events = []
-    read_batches = SQLiteStorage._iter_sparse_parquet_rows
+    open_parquet = SQLiteStorage._open_flattened_parquet
     convert_batch = SQLiteStorage._rows_to_sql_table_rows
 
-    def spy_read(parquet_path, dense_columns, batch_size):
-        for rows in read_batches(parquet_path, dense_columns, batch_size):
-            events.append(("read", parquet_path.name, len(rows)))
-            yield rows
+    @contextmanager
+    def spy_open(parquet_path, table, batch_size=None):
+        def read(row_batches):
+            for rows in row_batches:
+                events.append(("read", parquet_path.name, len(rows)))
+                yield rows
+
+        with open_parquet(parquet_path, table, batch_size) as (row_batches, metadata):
+            yield read(row_batches), metadata
 
     def spy_convert(rows, table, metadata=None):
         absent_cells = sum(
@@ -101,7 +108,7 @@ def test_wide_sparse_import_streams_bounded_sparse_batches(temp_dir, monkeypatch
 
     monkeypatch.setattr(SQLiteStorage, "_PARQUET_IMPORT_BATCH_ROWS", batch_rows)
     monkeypatch.setattr(
-        SQLiteStorage, "_iter_sparse_parquet_rows", staticmethod(spy_read)
+        SQLiteStorage, "_open_flattened_parquet", staticmethod(spy_open)
     )
     monkeypatch.setattr(
         SQLiteStorage, "_rows_to_sql_table_rows", staticmethod(spy_convert)
@@ -156,3 +163,33 @@ def test_failed_batched_import_keeps_existing_rows(temp_dir, monkeypatch):
 
     assert calls == ["metrics"] * 3
     assert SQLiteStorage.get_logs("proj", "run") == logs
+
+
+def test_import_reads_metadata_and_batches_from_one_open_file(temp_dir, monkeypatch):
+    _log_wide_sparse_project()
+    logs = SQLiteStorage.get_logs("proj", "run")
+    system_logs = SQLiteStorage.get_system_logs("proj", "run")
+    db_path = SQLiteStorage.get_project_db_path("proj")
+    SQLiteStorage._export_project_to_parquet(db_path)
+    parquet_path = db_path.with_suffix(".parquet")
+
+    opened = []
+    parquet_file_cls = pq.ParquetFile
+
+    class CountingParquetFile(parquet_file_cls):
+        def __init__(self, source, *args, **kwargs):
+            opened.append(Path(source))
+            super().__init__(source, *args, **kwargs)
+
+    def fail_read_schema(*args, **kwargs):
+        raise AssertionError("schema must come from the open ParquetFile")
+
+    monkeypatch.setattr(pq, "ParquetFile", CountingParquetFile)
+    monkeypatch.setattr(pq, "read_schema", fail_read_schema)
+
+    SQLiteStorage.import_from_parquet()
+
+    assert parquet_path in opened
+    assert len(opened) == len(set(opened))
+    assert SQLiteStorage.get_logs("proj", "run") == logs
+    assert SQLiteStorage.get_system_logs("proj", "run") == system_logs
