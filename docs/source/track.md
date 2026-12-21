@@ -130,6 +130,36 @@ You can log reports multiple times during a run (for example, one report per che
 
 For a complete runnable script, see `examples/training-with-report.py`.
 
+#### Example: recording a dataset audit with a training run
+
+A report does not need its own step. If you check your dataset before training (for example with a data-quality or dataset-audit tool), you can keep the result with the run it belongs to: put the identifying fields in the run's config, and attach the findings as a [`Markdown`] report to the first training log.
+
+```python
+audit_config = {
+    "dataset/id": "username/my-dataset",
+    "dataset/revision": "a1b2c3d",
+    "audit/tool_version": "1.4.0",
+    "audit/episodes_passed": 9,
+    "audit/episodes_flagged": 1,
+}
+audit_markdown = """## Dataset audit
+
+**Flagged:** episode `000008`, blurry gripper camera.
+"""
+
+losses = [1.0 / (step + 1) for step in range(30)]
+
+trackio.init(project="my_project", config=audit_config)
+for step, loss in enumerate(losses):
+    payload = {"train/loss": loss}
+    if step == 0:
+        payload["dataset_audit"] = trackio.Markdown(audit_markdown)
+    trackio.log(payload, step=step)
+trackio.finish()
+```
+
+The config fields appear with the run's configuration, so you can see which dataset revision each run trained on, and the findings appear in the dashboard's **Alerts & Reports** tab. Because the report shares step 0 with the first loss value, it does not add a row to the run's history.
+
 ### Logging images
 
 You can log images using the [`Image`] class.
@@ -263,6 +293,32 @@ fig = px.line(x=[1, 2, 3], y=[4, 5, 6])
 trackio.log({"plot": fig})
 ```
 
+Logged HTML appears in the **HTML** section of the dashboard's **Media & Tables** page. Click the maximize button on a figure to open it in a full-size view, where you can also step through the other logged figures.
+
+By default, the images, videos, audio, 3D objects, and HTML figures on the **Media & Tables** page are laid out to fit the available width. To show a fixed number per row instead, use the **Items per row** setting under **Display Settings** in the sidebar.
+
+### Logging histograms
+
+You can log the distribution of a set of values, such as a layer's weights or gradients, using the [`Histogram`] class.
+
+```python
+import numpy as np
+
+weights = np.random.randn(1000)
+trackio.log({"weights": trackio.Histogram(weights)})
+```
+
+By default the values are grouped into 64 bins. Pass `num_bins` to change that (up to 512), or pass a histogram you have already computed with NumPy as `np_histogram`:
+
+```python
+trackio.log({"weights": trackio.Histogram(weights, num_bins=20)})
+
+hist, bins = np.histogram(weights, bins=30)
+trackio.log({"weights": trackio.Histogram(np_histogram=(hist, bins))})
+```
+
+Histograms are shown in the **histograms** section at the bottom of the dashboard's **Metrics** page. Each plot shows the most recently logged histogram of every selected run, so you can compare distributions across runs.
+
 ### Logging system metrics
 
 Trackio can automatically log system metrics in the background. It supports both NVIDIA GPUs and Apple Silicon (M-series) Macs.
@@ -321,6 +377,8 @@ for step in range(100):
 
 trackio.finish()
 ```
+
+System metrics are plotted against time on the dashboard's **System Metrics** page. The **Smoothing Factor** slider under **Display Settings** in the sidebar applies to these plots as well as to the plots on the **Metrics** page.
 
 **NVIDIA GPU metrics:**
 
@@ -438,6 +496,19 @@ that name if one exists, or create a new run otherwise.
 
 The default is `resume="never"`, which always creates a fresh run with a new
 `run_id`, even if another run with the same `name` already exists.
+
+A resumed run keeps the configuration it was created with, along with its group and
+creation time, so you don't need to pass `config` again. If you do pass `config`
+when resuming, it is merged into the stored configuration: keys you pass replace
+the stored values, and all other stored keys are kept.
+
+```python
+trackio.init(project="my_project", name="my_first_run", config={"lr": 0.1, "epochs": 10})
+trackio.finish()
+
+run = trackio.init(project="my_project", name="my_first_run", resume="must", config={"lr": 0.05})
+print(run.config["lr"], run.config["epochs"])  # 0.05 10
+```
 
 ## Tracking Configuration
 

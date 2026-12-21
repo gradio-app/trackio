@@ -91,6 +91,8 @@ You can also filter the dashboard to display only specific projects or metrics u
 
 * `project` (string): Show only a specific project.
 * `metrics` (comma-separated list): Show only specific metrics, e.g., `train_loss,train_accuracy`.
+* `run_filter` (string): Set the initial value of the **Run Filter**, a regular expression matched against run names, e.g., `baseline|exp-.*`. Applied to the project named by `project`.
+* `config_filter` (JSON string): Set the initial **Config filters**, which keep only the runs whose configuration matches (see [Filtering Runs](manage.md#filtering-runs)). The value is a URL-encoded JSON list of groups, where each group is a list of `{"key", "operator", "value"}` conditions and `key` is itself the JSON-encoded path to the config key. For example, `[[{"key":"[\"optimizer\",\"lr\"]","operator":">","value":"0.001"}]]` keeps the runs whose `optimizer.lr` is greater than `0.001`. Applied to the project named by `project`.
 * `sidebar` (string, `"auto"`, `"visible"`, `"collapsed"`, or `"hidden"`):
 
   * `"auto"` opens or collapses the sidebar based on the viewport width and is the default.
@@ -102,7 +104,7 @@ You can also filter the dashboard to display only specific projects or metrics u
 * `footer` (string, `"false"`): When set to `"false"`, hides the Gradio footer. By default, the footer is visible.
 * `xmin` (number): Set the initial minimum value for the x-axis limits across all metrics plots.
 * `xmax` (number): Set the initial maximum value for the x-axis limits across all metrics plots.
-* `smoothing` (number): Set the initial value of the smoothing slider (0-20, where 0 = no smoothing).
+* `smoothing` (number): Set the initial value of the smoothing slider (0-100, where 0 = no smoothing).
 * `plots_per_row` (`auto` or integer from 1 to 6): Set the initial value of the **Plots per row** control. The default is `auto`, which fits plots to the available width.
 * `accordion` (string, `"hidden"`): When set to `"hidden"`, hides the section header accordions around metric groups. By default, section headers are visible.
 

@@ -54,6 +54,16 @@ All registry commands accept `--bucket-id org/bucket` for a bucket-backed regist
 
 The `link` command resolves `project/artifact:version-or-alias` from local Trackio data; omit the suffix to resolve `latest`. Publishing an artifact that only exists on a remote Space still uses the Python API so Trackio can record the source's remote storage coordinates.
 
+## Status Command
+
+Check whether your local projects have data that has not been synced to their Hugging Face Space yet:
+
+```sh
+trackio status
+```
+
+The command counts the projects that are local-only, the projects that are fully synced to a Space, and the projects with unsynced changes, which it lists by name. If any project has unsynced changes, it also prints the `trackio sync` command to run.
+
 ## Sync Command
 
 Upload a local project to a Hugging Face Space:
@@ -135,6 +145,18 @@ trackio bump username/my-space --new-space username/my-space-v2 --new-bucket use
 | `--new-bucket` | The bucket for `--new-space`. Defaults to `{new_space}-bucket` |
 
 > **Note:** `bump` supports Gradio Spaces running Trackio 0.21.0 or newer with a bucket mounted at `/data`, and never downgrades a Space. Older Spaces stored their data in a Hugging Face Dataset instead of a bucket.
+
+## Config Command
+
+`trackio config` manages Trackio's persistent configuration. The only setting is `frontend`, the default [custom frontend](launch.md#setting-a-persistent-default-frontend) directory:
+
+```sh
+trackio config set frontend ./my-trackio-frontend
+trackio config get
+trackio config unset frontend
+```
+
+`trackio config get` prints the saved frontend directory, if any, and the path of the config file.
 
 ## List Commands
 
@@ -268,6 +290,32 @@ trackio list traces --project "my-project" --sort step_desc --limit 100 --offset
 
 `--sort` accepts `request_time_desc` (default), `request_time_asc`, `step_asc`,
 and `step_desc`. Adding `--json` includes a `summary` rollup per trace.
+
+### List Alerts
+
+List the [alerts](alerts.md) fired in a project, optionally filtered by run, level, or time:
+
+```sh
+trackio list alerts --project "my-project"
+trackio list alerts --project "my-project" --run "my-run" --level error
+trackio list alerts --project "my-project" --since "2025-06-01T00:00:00" --json
+```
+
+`--level` accepts `info`, `warn`, or `error`, and `--since` takes an ISO 8601 timestamp and only returns alerts fired after it. `trackio get alerts` accepts the same options and returns the same alerts.
+
+### List Artifacts
+
+List the [artifacts](artifacts.md) in a project, with each artifact's type, latest version, aliases, and number of versions:
+
+```sh
+trackio list artifacts --project "my-project"
+```
+
+Output in JSON format:
+
+```sh
+trackio list artifacts --project "my-project" --json
+```
 
 ## Get Commands
 
@@ -474,6 +522,27 @@ Output in JSON format:
 
 ```sh
 trackio get report --project "my-project" --run "my-run" --report "training_report" --json
+```
+
+### Get Artifact
+
+Show one version of an [artifact](artifacts.md): its type, description, aliases, metadata, size, digest, and the files it contains:
+
+```sh
+trackio get artifact --project "my-project" --name "my-model"
+```
+
+Without `--version`, the latest version is shown. Pass a version or an alias to show a specific one:
+
+```sh
+trackio get artifact --project "my-project" --name "my-model" --version v2
+trackio get artifact --project "my-project" --name "my-model" --version best
+```
+
+Output in JSON format:
+
+```sh
+trackio get artifact --project "my-project" --name "my-model" --json
 ```
 
 ## Query Command
