@@ -7,6 +7,42 @@ const RESERVED_KEYS = [
   "metrics",
 ];
 
+export const SOURCE_VALUES = Symbol("sourceValues");
+
+function keepSourceValue(row, col) {
+  (row[SOURCE_VALUES] ??= {})[col] = row[col];
+}
+
+export function sourceValue(row, col) {
+  const source = row[SOURCE_VALUES];
+  return source && Object.hasOwn(source, col) ? source[col] : row[col];
+}
+
+export function originalRowsToCSV(data) {
+  if (!data || data.length === 0) return null;
+  const originals = data.filter(
+    (d) => d.data_type === "original" || !d.data_type,
+  );
+  if (originals.length === 0) return null;
+
+  const cols = Object.keys(originals[0]).filter((k) => k !== "data_type");
+  const header = cols
+    .map((c) => (/[,"]/.test(c) ? `"${c.replace(/"/g, '""')}"` : c))
+    .join(",");
+  const rows = originals.map((row) =>
+    cols
+      .map((c) => {
+        const v = sourceValue(row, c);
+        if (v == null) return "";
+        if (typeof v === "string" && (v.includes(",") || v.includes('"')))
+          return `"${v.replace(/"/g, '""')}"`;
+        return v;
+      })
+      .join(","),
+  );
+  return [header, ...rows].join("\n");
+}
+
 export function processRunData(
   logs,
   run,
@@ -41,6 +77,7 @@ export function processRunData(
     rows.forEach((r) => {
       if (r[xColumn] != null) {
         const v = r[xColumn];
+        keepSourceValue(r, xColumn);
         if (xColumn === "time") {
           r[xColumn] = Math.log10(Math.max(v, 0) + 1);
         } else {
@@ -60,6 +97,7 @@ export function processRunData(
       yCols.forEach((col) => {
         if (r[col] != null && typeof r[col] === "number") {
           const v = r[col];
+          keepSourceValue(r, col);
           r[col] = v <= 0 ? Math.log10(Math.max(v, 0) + 1) : Math.log10(v);
         }
       });
@@ -212,6 +250,7 @@ function downsampleImpl(data, x, y, colorField, xLim, extraFields = []) {
     [...new Set(columns)].forEach((c) => (out[c] = r[c]));
     if (r.data_type) out.data_type = r.data_type;
     if (r.run) out.run = r.run;
+    if (r[SOURCE_VALUES]) out[SOURCE_VALUES] = r[SOURCE_VALUES];
     return out;
   });
 
