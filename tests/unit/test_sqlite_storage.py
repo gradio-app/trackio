@@ -436,6 +436,7 @@ def test_get_logs_batch_holds_a_bounded_number_of_rows_when_sampling(
 
 
 def test_get_logs_batch_samples_and_fetches_from_one_snapshot(temp_dir, monkeypatch):
+    monkeypatch.setenv("TRACKIO_DISABLE_LOGS_CACHE", "1")
     SQLiteStorage.bulk_log(
         "proj1", "run", [{"loss": float(i)} for i in range(6)], steps=list(range(6))
     )
@@ -468,6 +469,97 @@ def test_get_logs_batch_samples_and_fetches_from_one_snapshot(temp_dir, monkeypa
     assert deleted == [1]
     assert during == before
     assert poll() == [0, 4]
+
+
+def _count_metric_fetches(monkeypatch):
+    fetch = SQLiteStorage._fetch_metric_logs_with_cursor
+    fetched = []
+
+    def counting_fetch(cursor, run_identity, max_points, *, scalar_only=False):
+        fetched.append(run_identity[1])
+        return fetch(cursor, run_identity, max_points, scalar_only=scalar_only)
+
+    monkeypatch.setattr(
+        SQLiteStorage, "_fetch_metric_logs_with_cursor", staticmethod(counting_fetch)
+    )
+    return fetched
+
+
+def _run_id(project, run):
+    with sqlite3.connect(SQLiteStorage.get_project_db_path(project)) as conn:
+        return conn.execute(
+            "SELECT run_id FROM metrics WHERE run_name = ? LIMIT 1", (run,)
+        ).fetchone()[0]
+
+
+def test_local_polls_only_reread_runs_whose_rows_changed(temp_dir, monkeypatch):
+    for run in ("a", "b"):
+        SQLiteStorage.bulk_log(
+            "proj1", run, [{"loss": float(i)} for i in range(50)], steps=list(range(50))
+        )
+    runs = [{"run": "a"}, {"run": "b"}]
+
+    def poll():
+        return SQLiteStorage.get_logs_batch(
+            "proj1", runs, max_points=20, scalar_only=True
+        )
+
+    fetched = _count_metric_fetches(monkeypatch)
+    first = poll()
+    assert sorted(fetched) == sorted(_run_id("proj1", run) for run in ("a", "b"))
+
+    fetched.clear()
+    assert poll() == first
+    assert fetched == []
+
+    SQLiteStorage.bulk_log("proj1", "b", [{"loss": 50.0}], steps=[50])
+    after_append = poll()
+    assert fetched == [_run_id("proj1", "b")]
+    assert after_append[0] == first[0]
+    assert after_append[1]["logs"][-1]["step"] == 50
+
+    fetched.clear()
+    monkeypatch.setenv("TRACKIO_DISABLE_LOGS_CACHE", "1")
+    assert poll() == after_append
+    assert len(fetched) == 2
+
+
+def test_local_poll_rereads_a_run_changed_by_another_connection(temp_dir, monkeypatch):
+    SQLiteStorage.bulk_log(
+        "proj1", "run", [{"loss": float(i)} for i in range(6)], steps=list(range(6))
+    )
+    db_path = SQLiteStorage.get_project_db_path("proj1")
+
+    def steps():
+        return [log["step"] for log in SQLiteStorage.get_logs("proj1", "run")]
+
+    fetched = _count_metric_fetches(monkeypatch)
+    assert steps() == [0, 1, 2, 3, 4, 5]
+    assert steps() == [0, 1, 2, 3, 4, 5]
+    assert len(fetched) == 1
+
+    with sqlite3.connect(db_path) as other:
+        other.execute("DELETE FROM metrics WHERE step = 2")
+    assert steps() == [0, 1, 3, 4, 5]
+    assert len(fetched) == 2
+
+    run_id = fetched[0]
+
+    def losses_by_run_id():
+        logs = SQLiteStorage.get_logs("proj1", run_id=run_id)
+        return [log["loss"] for log in logs]
+
+    assert losses_by_run_id() == [0.0, 1.0, 3.0, 4.0, 5.0]
+    assert losses_by_run_id() == [0.0, 1.0, 3.0, 4.0, 5.0]
+    assert len(fetched) == 3
+
+    with sqlite3.connect(db_path) as other:
+        other.execute(
+            "UPDATE metrics SET run_name = ?, metrics = ?",
+            ("renamed", orjson.dumps({"loss": -1.0})),
+        )
+    assert losses_by_run_id() == [-1.0] * 5
+    assert len(fetched) == 4
 
 
 def test_spaces_logs_cache_invalidated_by_writes_without_mtime_change(

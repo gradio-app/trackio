@@ -350,6 +350,51 @@ def _logs_read_cache_put(
         _LOGS_READ_CACHE[key] = (token, snapshot)
 
 
+_LOCAL_LOGS_READ_CACHE: dict[
+    tuple[str, tuple[Any, ...]], tuple[tuple[Any, ...], list[dict[str, Any]]]
+] = {}
+
+
+def _local_logs_read_cache_enabled() -> bool:
+    if on_spaces():
+        return False
+    v = os.environ.get("TRACKIO_DISABLE_LOGS_CACHE", "").strip().lower()
+    return v not in ("1", "true", "yes")
+
+
+def _local_logs_read_cache_get(
+    db_path: Path, key: tuple[Any, ...], fingerprint: tuple[Any, ...]
+) -> list[dict[str, Any]] | None:
+    with _LOGS_READ_CACHE_LOCK:
+        item = _LOCAL_LOGS_READ_CACHE.get((str(db_path), key))
+        if item is None or item[0] != fingerprint:
+            return None
+        return item[1]
+
+
+def _local_logs_read_cache_put(
+    db_path: Path,
+    key: tuple[Any, ...],
+    fingerprint: tuple[Any, ...],
+    logs: list[dict[str, Any]],
+) -> None:
+    cache_key = (str(db_path), key)
+    with _LOGS_READ_CACHE_LOCK:
+        _LOCAL_LOGS_READ_CACHE.pop(cache_key, None)
+        if len(logs) > _LOGS_READ_CACHE_MAX_ROWS_PER_ENTRY:
+            return
+        while len(_LOCAL_LOGS_READ_CACHE) >= _LOGS_READ_CACHE_MAX_KEYS:
+            _LOCAL_LOGS_READ_CACHE.pop(next(iter(_LOCAL_LOGS_READ_CACHE)))
+        _LOCAL_LOGS_READ_CACHE[cache_key] = (fingerprint, logs)
+
+
+def _local_logs_read_cache_clear(db_path: Path) -> None:
+    db_key = str(db_path)
+    with _LOGS_READ_CACHE_LOCK:
+        for cache_key in [k for k in _LOCAL_LOGS_READ_CACHE if k[0] == db_key]:
+            del _LOCAL_LOGS_READ_CACHE[cache_key]
+
+
 _SYSTEM_LOGS_READ_CACHE: dict[
     tuple[Any, ...], tuple[tuple[int, int], list[dict[str, Any]]]
 ] = {}
@@ -1738,6 +1783,7 @@ class SQLiteStorage:
                     ([row.get(column) for column in columns] for row in rows),
                 )
             conn.commit()
+        _local_logs_read_cache_clear(db_path)
 
     @staticmethod
     def _import_flattened_parquet(
@@ -3182,6 +3228,64 @@ class SQLiteStorage:
         return logs
 
     @staticmethod
+    def _metric_rows_fingerprint(
+        cursor: sqlite3.Cursor, run_identity: tuple[str, Any]
+    ) -> tuple[Any, ...]:
+        cursor.execute(
+            f"""
+            SELECT COUNT(*), MIN(id), MAX(id)
+            FROM metrics
+            WHERE {run_identity[0]} = ?
+            """,
+            (run_identity[1],),
+        )
+        row_count, first_id, last_id = cursor.fetchone()
+        if not row_count:
+            return (*run_identity, 0, None, None, None)
+        cursor.execute("SELECT run_name FROM metrics WHERE id = ?", (last_id,))
+        last_row = cursor.fetchone()
+        return (
+            *run_identity,
+            row_count,
+            first_id,
+            last_id,
+            last_row[0] if last_row else None,
+        )
+
+    @staticmethod
+    def _fetch_metric_logs_reusing_unchanged(
+        cursor: sqlite3.Cursor,
+        db_path: Path,
+        cache_key: tuple[Any, ...],
+        run_identity: tuple[str, Any],
+        max_points: int | None,
+        *,
+        scalar_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        if not _local_logs_read_cache_enabled():
+            return SQLiteStorage._fetch_metric_logs_with_cursor(
+                cursor, run_identity, max_points, scalar_only=scalar_only
+            )
+
+        connection = cursor.connection
+        owns_transaction = not connection.in_transaction
+        if owns_transaction:
+            cursor.execute("BEGIN")
+        try:
+            fingerprint = SQLiteStorage._metric_rows_fingerprint(cursor, run_identity)
+            cached = _local_logs_read_cache_get(db_path, cache_key, fingerprint)
+            if cached is not None:
+                return cached
+            logs = SQLiteStorage._fetch_metric_logs_with_cursor(
+                cursor, run_identity, max_points, scalar_only=scalar_only
+            )
+            _local_logs_read_cache_put(db_path, cache_key, fingerprint, logs)
+            return logs
+        finally:
+            if owns_transaction:
+                connection.rollback()
+
+    @staticmethod
     def get_logs(
         project: str,
         run: str | None = None,
@@ -3210,8 +3314,13 @@ class SQLiteStorage:
                 if run_identity is None:
                     logs: list[dict[str, Any]] = []
                 else:
-                    logs = SQLiteStorage._fetch_metric_logs_with_cursor(
-                        cursor, run_identity, max_points, scalar_only=scalar_only
+                    logs = SQLiteStorage._fetch_metric_logs_reusing_unchanged(
+                        cursor,
+                        db_path,
+                        cache_key,
+                        run_identity,
+                        max_points,
+                        scalar_only=scalar_only,
                     )
                 _logs_read_cache_put(db_path, cache_key, logs)
         except sqlite3.OperationalError as e:
@@ -3267,8 +3376,13 @@ class SQLiteStorage:
                     if run_identity is None:
                         logs = []
                     else:
-                        logs = SQLiteStorage._fetch_metric_logs_with_cursor(
-                            cursor, run_identity, max_points, scalar_only=scalar_only
+                        logs = SQLiteStorage._fetch_metric_logs_reusing_unchanged(
+                            cursor,
+                            db_path,
+                            cache_key,
+                            run_identity,
+                            max_points,
+                            scalar_only=scalar_only,
                         )
                     _logs_read_cache_put(db_path, cache_key, logs)
                     out.append(
