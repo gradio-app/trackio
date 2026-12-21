@@ -20,6 +20,29 @@ trainer = Trainer(
 trainer.train()
 ```
 
+## Logging Evaluation Metrics
+
+The example above only passes a training dataset, so Trackio only receives `train/` metrics such as `train/loss`. Evaluation metrics are logged whenever the `Trainer` runs evaluation: pass an `eval_dataset` and set `eval_strategy` in your [`~transformers.TrainingArguments`]:
+
+```python
+splits = dataset.train_test_split(test_size=0.1)
+
+trainer = Trainer(
+    model=AutoModelForCausalLM.from_pretrained("Qwen/Qwen3-0.6B"),
+    args=TrainingArguments(
+        report_to="trackio",
+        run_name="Qwen3-0.6B-training",
+        eval_strategy="steps",
+        eval_steps=100,
+    ),
+    train_dataset=splits["train"],
+    eval_dataset=splits["test"],
+)
+trainer.train()
+```
+
+Each evaluation is logged under the `eval/` prefix (for example `eval/loss`), along with any metrics returned by your `compute_metrics` function, so they appear in their own group in the dashboard. Metrics from `trainer.predict()` are logged under `test/`.
+
 ## Configuring Project and Space
 
 Set the project and space ID directly in your [`~transformers.TrainingArguments`]:
