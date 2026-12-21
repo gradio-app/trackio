@@ -1,3 +1,4 @@
+import math
 import multiprocessing
 import os
 import platform
@@ -306,6 +307,65 @@ def test_subsample_metric_rows_is_stable_as_rows_are_appended(temp_dir):
                 previous_steps = previous_metric_steps[metric]
                 assert previous_steps - current_steps <= {max(previous_steps)}
         previous_metric_steps = metric_steps
+
+
+@pytest.mark.parametrize("spike_step", [0, 1, 1234, 1235, 1236, 5000, 9998, 9999])
+def test_subsample_metric_rows_keeps_isolated_spike(temp_dir, spike_step):
+    metrics = [{"loss": 100.0 if step == spike_step else 1.0} for step in range(10_000)]
+    SQLiteStorage.bulk_log("proj1", "run1", metrics, steps=list(range(10_000)))
+
+    logs = SQLiteStorage.get_logs("proj1", "run1", max_points=3000, scalar_only=True)
+
+    assert len(logs) <= 3000
+    assert [row["step"] for row in logs if row["loss"] == 100.0] == [spike_step]
+    assert logs[0]["step"] == 0
+    assert logs[-1]["step"] == 9999
+
+
+def test_subsample_metric_rows_keeps_extrema_of_every_metric_in_a_row(temp_dir):
+    rng = random.Random(0)
+    names = [f"metric_{index}" for index in range(12)]
+    metrics = [{name: rng.random() for name in names} for _ in range(20_000)]
+    for offset, name in enumerate(names):
+        metrics[1001 + 997 * offset][name] = 50.0
+        metrics[1503 + 991 * offset][name] = -50.0
+    SQLiteStorage.bulk_log("proj1", "run1", metrics, steps=list(range(20_000)))
+
+    logs = SQLiteStorage.get_logs("proj1", "run1", max_points=3000, scalar_only=True)
+
+    assert len(logs) <= 3000
+    for name in names:
+        assert max(row[name] for row in logs) == 50.0
+        assert min(row[name] for row in logs) == -50.0
+
+
+def test_subsample_metric_rows_keeps_extrema_around_non_numeric_values(temp_dir):
+    metrics = [{"loss": 1.0} for _ in range(10_000)]
+    for step in range(0, 10_000, 7):
+        metrics[step] = {"loss": float("nan")}
+    metrics[1235] = {"loss": 100.0}
+    metrics[4321] = {"loss": -100.0}
+    SQLiteStorage.bulk_log("proj1", "run1", metrics, steps=list(range(10_000)))
+
+    logs = SQLiteStorage.get_logs("proj1", "run1", max_points=3000)
+    finite = [row["loss"] for row in logs if math.isfinite(row["loss"])]
+
+    assert len(logs) <= 3000
+    assert max(finite) == 100.0
+    assert min(finite) == -100.0
+
+
+def test_subsample_metric_rows_respects_budget_too_small_for_extrema(temp_dir):
+    rng = random.Random(0)
+    metrics = [
+        {f"metric_{index}": rng.random() for index in range(5)} for _ in range(1000)
+    ]
+    SQLiteStorage.bulk_log("proj1", "run1", metrics, steps=list(range(1000)))
+
+    logs = SQLiteStorage.get_logs("proj1", "run1", max_points=4, scalar_only=True)
+
+    assert 1 <= len(logs) <= 4
+    assert logs[-1]["step"] == 999
 
 
 def test_scalar_only_rows_do_not_spend_sampling_budget(temp_dir):
