@@ -147,6 +147,8 @@ audit_markdown = """## Dataset audit
 **Flagged:** episode `000008`, blurry gripper camera.
 """
 
+losses = [1.0 / (step + 1) for step in range(30)]
+
 trackio.init(project="my_project", config=audit_config)
 for step, loss in enumerate(losses):
     payload = {"train/loss": loss}
@@ -156,7 +158,7 @@ for step, loss in enumerate(losses):
 trackio.finish()
 ```
 
-The config fields appear with the run's configuration, so you can see which dataset revision each run trained on, and the findings appear on the **Reports** page. Because the report shares step 0 with the first loss value, it does not add a row to the run's history.
+The config fields appear with the run's configuration, so you can see which dataset revision each run trained on, and the findings appear in the dashboard's **Alerts & Reports** tab. Because the report shares step 0 with the first loss value, it does not add a row to the run's history.
 
 ### Logging images
 
