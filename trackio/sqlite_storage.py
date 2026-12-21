@@ -1642,7 +1642,9 @@ class SQLiteStorage:
                         for row, value in zip(rows, column.to_pylist()):
                             row[name] = value
                     elif column.null_count < len(column):
-                        indices = pc.indices_nonzero(column.is_valid()).to_pylist()
+                        indices = pc.call_function(
+                            "indices_nonzero", [column.is_valid()]
+                        ).to_pylist()
                         values = column.drop_null().to_pylist()
                         for index, value in zip(indices, values):
                             rows[index][name] = value
