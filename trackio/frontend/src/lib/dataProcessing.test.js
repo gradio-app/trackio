@@ -4,6 +4,7 @@ import {
   computeMetricPlotData,
   downsample,
   parseCombinedPlots,
+  originalRowsToCSV,
   processRunData,
   resolveCombinedPlots,
 } from "./dataProcessing.js";
@@ -291,5 +292,134 @@ describe("combined plots", () => {
       yExtent: undefined,
       singlePointMetrics: [],
     });
+  });
+});
+
+describe("line chart CSV export", () => {
+  function chartCSV(logs, smoothing, xAxis, logScaleX, logScaleY, metric) {
+    const { rows, xColumn } = processRunData(
+      logs,
+      "demo",
+      smoothing,
+      xAxis,
+      logScaleX,
+      logScaleY,
+    );
+    const { data } = computeMetricPlotData(rows, xColumn, metric, null);
+    return originalRowsToCSV(data);
+  }
+
+  const logs = [
+    { step: 1, loss: 0.1 },
+    { step: 10, loss: 1 },
+    { step: 100, loss: 10 },
+  ];
+  const linearCSV = [
+    "step,loss,series_key,run",
+    "1,0.1,demo,demo",
+    "10,1,demo,demo",
+    "100,10,demo,demo",
+  ].join("\n");
+
+  test.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])("keeps source values with log X %s and log Y %s", (logX, logY) => {
+    expect(chartCSV(logs, 0, "step", logX, logY, "loss")).toBe(linearCSV);
+  });
+
+  test("log scales still transform the plotted values", () => {
+    const { rows, xColumn } = processRunData(logs, "demo", 0, "step", true, true);
+    const { data } = computeMetricPlotData(rows, xColumn, "loss", null);
+    expect(data.map((r) => [r.step, r.loss])).toEqual([
+      [0, -1],
+      [1, 0],
+      [2, 1],
+    ]);
+  });
+
+  test("keeps nonpositive source values that log scaling cannot invert", () => {
+    const nonpositive = [
+      { step: 0, loss: -5 },
+      { step: 1, loss: 0 },
+      { step: 2, loss: 1 },
+    ];
+    expect(chartCSV(nonpositive, 0, "step", true, true, "loss")).toBe(
+      [
+        "step,loss,series_key,run",
+        "0,-5,demo,demo",
+        "1,0,demo,demo",
+        "2,1,demo,demo",
+      ].join("\n"),
+    );
+  });
+
+  test("keeps source values for a custom x-axis and with smoothing on", () => {
+    const custom = [
+      { step: 0, epoch: 1, loss: 0.1 },
+      { step: 1, epoch: 10, loss: 1 },
+      { step: 2, epoch: 100, loss: 10 },
+      { step: 3, epoch: 1000, loss: 100 },
+    ];
+    const expected = [
+      "epoch,loss,series_key,run",
+      "1,0.1,demo,demo",
+      "10,1,demo,demo",
+      "100,10,demo,demo",
+      "1000,100,demo,demo",
+    ].join("\n");
+    expect(chartCSV(custom, 0, "epoch", true, true, "loss")).toBe(expected);
+    expect(chartCSV(custom, 3, "epoch", true, true, "loss")).toBe(expected);
+    expect(chartCSV(custom, 3, "epoch", false, false, "loss")).toBe(expected);
+  });
+
+  test("keeps source values through downsampling", () => {
+    const many = Array.from({ length: 2000 }, (_, i) => ({
+      step: i + 1,
+      loss: (i % 7) + 1,
+    }));
+    const linear = chartCSV(many, 0, "step", false, false, "loss").split("\n");
+    const logY = chartCSV(many, 0, "step", false, true, "loss").split("\n");
+    expect(logY.length).toBeLessThan(many.length);
+    expect(logY).toEqual(linear);
+  });
+
+  test("returns null when there is nothing to export", () => {
+    expect(originalRowsToCSV([])).toBeNull();
+    expect(originalRowsToCSV([{ step: 1, loss: 2, data_type: "smoothed" }])).toBeNull();
+  });
+});
+
+describe("combined chart CSV export", () => {
+  test("keeps the logged values when log scales are on", () => {
+    const logs = [
+      { step: 1, "train/loss": 0.1, "eval/loss": 1 },
+      { step: 10, "train/loss": 1, "eval/loss": 10 },
+      { step: 100, "train/loss": 10, "eval/loss": 100 },
+    ];
+    const csvs = [false, true].map((log) => {
+      const { rows, xColumn } = processRunData(logs, "demo", 0, "step", log, log);
+      const { data } = computeCombinedPlotData(
+        rows,
+        xColumn,
+        ["train/loss", "eval/loss"],
+        null,
+      );
+      return originalRowsToCSV(data);
+    });
+
+    expect(csvs[1]).toBe(csvs[0]);
+    expect(csvs[0].split("\n").slice(1).sort()).toEqual(
+      [
+        "1,0.1,demo,demo,train/loss",
+        "10,1,demo,demo,train/loss",
+        "100,10,demo,demo,train/loss",
+        "1,1,demo,demo,eval/loss",
+        "10,10,demo,demo,eval/loss",
+        "100,100,demo,demo,eval/loss",
+      ].sort(),
+    );
   });
 });
